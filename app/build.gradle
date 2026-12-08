@@ -166,6 +166,9 @@ android {
                 arguments '-DANDROID_STL=c++_shared'
                 arguments "-DDROIDDECK_VITURE_SDK_DIR=${vitureSdkDir.toString().replace('\\', '/')}"
                 arguments "-DDROIDDECK_UVC_DIR=${uvcDir.toString().replace('\\', '/')}"
+                if (project.findProperty('droiddeckDdfgRc4')?.toString()?.equalsIgnoreCase('true')) {
+                    arguments '-DDROIDDECK_DDFG_RC4=ON'
+                }
             }
         }
     }

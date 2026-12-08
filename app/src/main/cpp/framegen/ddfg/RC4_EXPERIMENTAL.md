@@ -4,11 +4,13 @@ This is an opt-in alternate implementation for DroidDeck's DDFG engine. It vendo
 
 ## Build
 
-The normal application build remains unchanged. Enable the alternate backend with the CMake option:
+The normal application build remains unchanged. For Android Gradle builds, opt in with the project property:
 
 ```sh
--DDROIDDECK_DDFG_RC4=ON
+-PdroiddeckDdfgRc4=true
 ```
+
+This forwards `-DDROIDDECK_DDFG_RC4=ON` to CMake. The property is off by default.
 
 The host build environment must provide `glslangValidator`, `spirv-opt`, Python 3 and Vulkan headers. The backend is opt-in because shader tools are absent from some Android/Gradle build environments.
 
