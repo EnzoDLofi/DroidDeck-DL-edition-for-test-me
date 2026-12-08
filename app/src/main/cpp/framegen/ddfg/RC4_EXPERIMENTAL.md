@@ -1,6 +1,6 @@
 # Experimental RC4-based DDFG backend
 
-This is an opt-in alternate implementation for DroidDeck's DDFG engine. It vendors the standalone RC4 engine from [ZeroFG `legacy/rc4`](https://github.com/hy300leosquizz-ctrl/ZeroFG/tree/main/legacy/rc4), including its MIT license and third-party notices. Local integration changes are maintained beside the vendored source.
+This is an opt-in alternate implementation for DroidDeck's DDFG engine. It vendors the standalone RC4 engine from [ZeroFG commit `fea658ff5e1eb67661ee7a942878b3cf822c9e7e`](https://github.com/hy300leosquizz-ctrl/ZeroFG/tree/fea658ff5e1eb67661ee7a942878b3cf822c9e7e/legacy/rc4), including its MIT license and third-party notices. The CMake file has local integration changes for Android sysroot header discovery and position-independent static-library linking.
 
 ## Build
 
