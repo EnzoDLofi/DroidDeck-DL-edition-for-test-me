@@ -207,6 +207,7 @@ bool Engine::prepare(uint32_t w, uint32_t h, VkFormat fmt) {
     if (configPending_) {
         Config effective = pendingRequested_;
         effective.perfPreset = pendingEffectivePreset_;
+        if (effective.model == 5) effective.model = 4;
         if (!fg_.configure(effective)) {
             if (fg_.terminalFailure()) {
                 unavailable_ = true;
