@@ -57,7 +57,7 @@ internal fun FrameGenMenu(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     var pacerEnabled by remember { mutableStateOf(FrameGen.pacerEnabled(context)) }
-    val rc4Compiled = remember { WaylandCompositor.nativeDdfgRc4Compiled() }
+    val rc4Compiled = remember { runCatching { WaylandCompositor.nativeDdfgRc4Compiled() }.getOrDefault(false) }
     val engines = buildList {
         add(FrameGen.ENGINE_LSFG to "LSFG")
         add(FrameGen.ENGINE_DDFG to "DDFG")
