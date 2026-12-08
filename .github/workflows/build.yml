@@ -702,7 +702,7 @@ jobs:
           python3 tools/powervr/fetch.py
           python3 tools/release/runtime_inputs.py record
           rc4_args=()
-          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$GITHUB_HEAD_REF" == "Perf/ddfg-synth-optimizations" ]]; then
             bash tools/ci/install-ubuntu-packages.sh glslang-tools spirv-tools
             rc4_args=(-PdroiddeckDdfgRc4=true)
           fi
