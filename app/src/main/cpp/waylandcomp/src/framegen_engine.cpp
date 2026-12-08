@@ -426,12 +426,4 @@ const char *fge_engine_name(int kind) {
 }
 const char *fge_build_info(void) { return g_build; }
 
-int fge_ddfg_rc4_compiled(void) {
-#ifdef DDFG_ENABLE_RC4
-    return 1;
-#else
-    return 0;
-#endif
-}
-
 }

@@ -49,7 +49,6 @@ void fge_pacer_reset(void);
 void fge_telemetry(float *accepted, float *source_rate, float *thermal);
 const char *fge_engine_name(int kind);
 const char *fge_build_info(void);
-int fge_ddfg_rc4_compiled(void);
 
 #ifdef __cplusplus
 }

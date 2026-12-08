@@ -211,7 +211,11 @@ void vkp_framegen_set_ddfg_tuning(int model, int perf_preset) {
 }
 
 int vkp_framegen_ddfg_rc4_compiled(void) {
-    return fge_ddfg_rc4_compiled();
+#ifdef DDFG_ENABLE_RC4
+    return 1;
+#else
+    return 0;
+#endif
 }
 
 static int start_failed_for(int kind) {
