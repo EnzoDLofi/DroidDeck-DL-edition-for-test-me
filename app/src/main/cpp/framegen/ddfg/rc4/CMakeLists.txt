@@ -3,14 +3,13 @@ project(rc4_standalone LANGUAGES CXX)
 
 # No Vulkan loader linkage. The host supplies vkGetInstanceProcAddr.
 find_path(RC4_VULKAN_INCLUDE vulkan/vulkan.h
-          HINTS "${CMAKE_SYSROOT}/usr/include" "$ENV{VULKAN_SDK}/Include" "$ENV{VULKAN_SDK}/include" REQUIRED)
+          HINTS "$ENV{VULKAN_SDK}/Include" "$ENV{VULKAN_SDK}/include" REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_program(RC4_GLSLANG glslangValidator HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin" REQUIRED)
 find_program(RC4_SPIRV_OPT spirv-opt HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin" REQUIRED)
 
 add_library(rc4_standalone STATIC src/engine.cc src/rc3/rc3_context.cc)
 add_library(rc4::engine ALIAS rc4_standalone)
-set_target_properties(rc4_standalone PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(rc4_standalone PUBLIC cxx_std_20)
 target_include_directories(rc4_standalone
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${RC4_VULKAN_INCLUDE}"
