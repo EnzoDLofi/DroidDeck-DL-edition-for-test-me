@@ -29,6 +29,8 @@ VkPhysicalDeviceVulkan12Features g_v12{};
 VkPhysicalDeviceVulkan13Features g_v13{};
 VkPhysicalDeviceFeatures2 g_f2{};
 VkPhysicalDevice g_pd = VK_NULL_HANDLE;
+VkInstance g_inst = VK_NULL_HANDLE;
+PFN_vkGetInstanceProcAddr g_gipa = nullptr;
 VkDevice g_dev = VK_NULL_HANDLE;
 VkQueue g_queue = VK_NULL_HANDLE;
 uint32_t g_qfam = 0;
@@ -85,6 +87,8 @@ extern "C" {
 
 const void *fge_probe(PFN_vkGetInstanceProcAddr gipa, VkInstance inst, VkPhysicalDevice pd,
                       VkFormat ring_fmt) {
+    g_gipa = gipa;
+    g_inst = inst;
     g_pd = pd;
     fill_instance(gipa, inst);
     std::vector<VkExtensionProperties> exts;
@@ -153,6 +157,8 @@ const void *fge_probe(PFN_vkGetInstanceProcAddr gipa, VkInstance inst, VkPhysica
 
 void fge_device_ready(PFN_vkGetInstanceProcAddr gipa, VkInstance inst, VkPhysicalDevice pd,
                       VkDevice dev, VkQueue queue, uint32_t qfam, int features_enabled) {
+    g_gipa = gipa;
+    g_inst = inst;
     if (!g_probed) fill_instance(gipa, inst);
     g_pd = pd; g_dev = dev; g_queue = queue; g_qfam = qfam;
     fill_device(dev);
@@ -189,6 +195,8 @@ void fge_device_lost(void) {
     g_ready = false;
     g_probed = false;
     g_table = {};
+    g_gipa = nullptr;
+    g_inst = VK_NULL_HANDLE;
     g_caps = {};
     g_v12 = {};
     g_f2 = {};
@@ -234,14 +242,20 @@ int fge_start(int kind, const char *cache_path) {
     }
     if (kind == 1) {
         auto e = std::make_unique<ddfg::Engine>();
-        if (!e->init(g_table, g_pd, g_dev, g_qfam, g_queue)) {
+        if (!e->init(g_table, g_pd, g_dev, g_qfam, g_queue, g_gipa, g_inst, g_zero_enabled)) {
             ELOGE("ddfg-native: engine init failed");
             return -1;
         }
         g_ddfg = std::move(e);
         g_kind = 1;
 #if defined(DDFG_UPSTREAM) && defined(DDFG_CHAIN_HASH)
-        std::snprintf(g_build, sizeof(g_build), "chain %s, src %s", DDFG_UPSTREAM, DDFG_CHAIN_HASH);
+        std::snprintf(g_build, sizeof(g_build), "chain %s, src %s%s", DDFG_UPSTREAM, DDFG_CHAIN_HASH,
+#ifdef DDFG_ENABLE_RC4
+                      " + RC4 experimental"
+#else
+                      ""
+#endif
+        );
 #else
         std::snprintf(g_build, sizeof(g_build), "embedded chain");
 #endif
@@ -411,5 +425,13 @@ const char *fge_engine_name(int kind) {
     return kind == 2 ? "ZeroFG" : kind == 1 ? "DD-FG Native" : "LSFG Native";
 }
 const char *fge_build_info(void) { return g_build; }
+
+int fge_ddfg_rc4_compiled(void) {
+#ifdef DDFG_ENABLE_RC4
+    return 1;
+#else
+    return 0;
+#endif
+}
 
 }

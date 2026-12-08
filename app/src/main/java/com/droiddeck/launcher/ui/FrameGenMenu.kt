@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.droiddeck.launcher.R
 import com.droiddeck.launcher.gpu.FrameGen
 import com.droiddeck.launcher.gpu.Lossless
+import com.droiddeck.launcher.wayland.WaylandCompositor
 
 @Composable
 internal fun FrameGenMenu(
@@ -56,13 +57,20 @@ internal fun FrameGenMenu(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     var pacerEnabled by remember { mutableStateOf(FrameGen.pacerEnabled(context)) }
-    val engines = listOf(FrameGen.ENGINE_LSFG to "LSFG", FrameGen.ENGINE_DDFG to "DDFG", FrameGen.ENGINE_ZEROFG to "ZeroFG")
+    val rc4Compiled = remember { WaylandCompositor.nativeDdfgRc4Compiled() }
+    val engines = buildList {
+        add(FrameGen.ENGINE_LSFG to "LSFG")
+        add(FrameGen.ENGINE_DDFG to "DDFG")
+        if (rc4Compiled) add(FrameGen.ENGINE_DDFG_RC4 to "DDFG RC4 (experimental)")
+        add(FrameGen.ENGINE_ZEROFG to "ZeroFG")
+    }
 
     if (legacyButtons) {
         val context = LocalContext.current
         val options = buildList {
             add(FrameGen.Mode.OFF.copy(multiplier = mode.multiplier))
             (2..4).forEach { add(FrameGen.Mode(FrameGen.ENGINE_DDFG, it)) }
+            if (rc4Compiled) add(FrameGen.Mode(FrameGen.ENGINE_DDFG_RC4, 2))
             (2..4).forEach { add(FrameGen.Mode(FrameGen.ENGINE_ZEROFG, it)) }
             (2..4).forEach { add(FrameGen.Mode(FrameGen.ENGINE_LSFG, it)) }
             FrameGen.ADAPTIVE_TARGETS.forEach { add(FrameGen.Mode(FrameGen.ENGINE_LSFG, target = it)) }
@@ -134,7 +142,7 @@ internal fun FrameGenMenu(
                         val selected = selectedEngine == engine
                         val enabled = selected || engine != FrameGen.ENGINE_LSFG || lossless.ready
                         val pick = {
-                            onPick(if (selected) FrameGen.Mode.OFF.copy(multiplier = mode.multiplier) else FrameGen.Mode(engine, mode.multiplier.coerceIn(2, 4)))
+                            onPick(if (selected) FrameGen.Mode.OFF.copy(multiplier = mode.multiplier) else FrameGen.Mode(engine, if (engine == FrameGen.ENGINE_DDFG_RC4) 2 else mode.multiplier.coerceIn(2, 4)))
                         }
                         OutlinedButton(
                             onClick = pick,
@@ -157,7 +165,7 @@ internal fun FrameGenMenu(
                         val selected = selectedEngine == engine
                         val enabled = selected || engine != FrameGen.ENGINE_LSFG || lossless.ready
                         val pick = {
-                            onPick(if (selected) FrameGen.Mode.OFF.copy(multiplier = mode.multiplier) else FrameGen.Mode(engine, mode.multiplier.coerceIn(2, 4)))
+                            onPick(if (selected) FrameGen.Mode.OFF.copy(multiplier = mode.multiplier) else FrameGen.Mode(engine, if (engine == FrameGen.ENGINE_DDFG_RC4) 2 else mode.multiplier.coerceIn(2, 4)))
                         }
                         OutlinedButton(
                             onClick = pick,
@@ -175,7 +183,7 @@ internal fun FrameGenMenu(
             }
         }
 
-        val multiplierEnabled = mode.engine != FrameGen.ENGINE_LSFG || lossless.ready
+        val multiplierEnabled = mode.engine != FrameGen.ENGINE_DDFG_RC4 && (mode.engine != FrameGen.ENGINE_LSFG || lossless.ready)
         if (listLayout) {
             Column(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -362,7 +370,7 @@ private fun SessionFrameGenEngine(
                     close()
                     if (!selected) {
                         onPick(if (engine == FrameGen.ENGINE_OFF) FrameGen.Mode.OFF.copy(multiplier = mode.multiplier)
-                        else FrameGen.Mode(engine, mode.multiplier.coerceIn(2, 4)))
+                        else FrameGen.Mode(engine, if (engine == FrameGen.ENGINE_DDFG_RC4) 2 else mode.multiplier.coerceIn(2, 4)))
                     }
                 }
             }

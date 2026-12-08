@@ -43,6 +43,12 @@ Java_com_droiddeck_launcher_wayland_WaylandCompositor_nativeSetDdFgTuning(JNIEnv
     vkp_framegen_set_ddfg_tuning((int)model, (int)perfPreset);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_droiddeck_launcher_wayland_WaylandCompositor_nativeDdfgRc4Compiled(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    return vkp_framegen_ddfg_rc4_compiled() ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_droiddeck_launcher_wayland_WaylandCompositor_nativeFrameGenProblem(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;

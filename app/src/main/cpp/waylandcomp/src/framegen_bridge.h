@@ -14,6 +14,7 @@ void vkp_framegen_set_armed(int armed, int multiplier, int target_fps);
 void vkp_framegen_set_lsfg_cache_path(const char *path);
 void vkp_framegen_set_tuning(float flow_scale, float refresh_hz);
 void vkp_framegen_set_ddfg_tuning(int model, int perf_preset);
+int vkp_framegen_ddfg_rc4_compiled(void);
 int vkp_framegen_problem(void);
 const char *vkp_framegen_caps_reason(void);
 void vkp_framegen_stats(float out[6]);

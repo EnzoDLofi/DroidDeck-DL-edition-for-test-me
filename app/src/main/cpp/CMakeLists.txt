@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(droiddeck C CXX)
 
+option(DROIDDECK_DDFG_RC4 "Build the experimental RC4-based DDFG backend (requires host glslangValidator and spirv-opt)" OFF)
+
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2 -Wno-unused-function -Wimplicit-function-declaration")
 
 set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384")
@@ -30,6 +32,10 @@ set(DDFG_CHAIN_SRC
         framegen/ddfg/embedded_shaders.hpp
         framegen/ddfg/ddfg_engine.cpp
 )
+if(DROIDDECK_DDFG_RC4)
+    file(GLOB_RECURSE DDFG_RC4_CHAIN_SRC CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "framegen/ddfg/rc4/*")
+    list(APPEND DDFG_CHAIN_SRC ${DDFG_RC4_CHAIN_SRC})
+endif()
 set(DDFG_HASH_INPUT "")
 foreach(f ${DDFG_CHAIN_SRC})
     file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${f}" _h)

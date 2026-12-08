@@ -3,6 +3,9 @@
 #include <vulkan/vulkan.h>
 #include "framegen.hpp"
 #include "vk_dispatch.hpp"
+#ifdef DDFG_ENABLE_RC4
+#include <rc4/engine.h>
+#endif
 
 struct VkTable;
 
@@ -18,7 +21,9 @@ public:
     Engine& operator=(const Engine&) = delete;
 
     bool init(const VkTable& table, VkPhysicalDevice phys, VkDevice dev,
-              uint32_t queueFamily, VkQueue queue);
+              uint32_t queueFamily, VkQueue queue,
+              PFN_vkGetInstanceProcAddr gipa, VkInstance instance,
+              bool rc4FeaturesEnabled);
     bool valid() const { return fg_.valid() && !unavailable_; }
     bool unavailable() const { return unavailable_; }
 
@@ -51,6 +56,9 @@ private:
     uint32_t memType(uint32_t bits, VkMemoryPropertyFlags props) const;
     void updateGpuTiming();
     void writeTimingEnd(VkCommandBuffer cmd);
+#ifdef DDFG_ENABLE_RC4
+    bool prepareRc4(uint32_t width, uint32_t height, VkFormat format, bool waitIdle);
+#endif
 
     DeviceDispatch   dd_{};
     InstanceDispatch id_{};
@@ -61,6 +69,13 @@ private:
     VkPhysicalDeviceMemoryProperties memProps_{};
 
     FrameGen fg_;
+#ifdef DDFG_ENABLE_RC4
+    std::unique_ptr<rc4::Interpolator> rc4_;
+    bool rc4Ready_ = false, rc4Attempted_ = false, rc4SequenceValid_ = false;
+    uint32_t rc4Width_ = 0, rc4Height_ = 0, rc4Slot_ = 0;
+    VkFormat rc4Format_ = VK_FORMAT_UNDEFINED;
+    uint64_t rc4Sequence_ = 0;
+#endif
     Config   cfg_;
     bool     unavailable_ = false;
 

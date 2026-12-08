@@ -30,6 +30,11 @@ class FrameGenTest {
         assertEquals(FrameGen.Mode(FrameGen.ENGINE_LSFG, target = 90), FrameGen.mode(context))
     }
 
+    @Test fun ddfgRc4ModeIsPinnedToTwoTimes() {
+        FrameGen.set(context, FrameGen.Mode(FrameGen.ENGINE_DDFG_RC4, 4))
+        assertEquals(FrameGen.Mode(FrameGen.ENGINE_DDFG_RC4, 2), FrameGen.mode(context))
+    }
+
     @Test fun zeroFgModeRoundTrips() {
         FrameGen.set(context, FrameGen.Mode(FrameGen.ENGINE_ZEROFG, 3))
         assertEquals(FrameGen.Mode(FrameGen.ENGINE_ZEROFG, 3), FrameGen.mode(context))

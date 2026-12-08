@@ -8,6 +8,7 @@ import com.droiddeck.launcher.wayland.WaylandCompositor
 object FrameGen {
     const val ENGINE_OFF = "off"
     const val ENGINE_DDFG = "ddfg"
+    const val ENGINE_DDFG_RC4 = "ddfg_rc4"
     private const val LEGACY_ENGINE_WINFG = "winfg"
     const val ENGINE_LSFG = "lsfg"
     const val ENGINE_ZEROFG = "zerofg"
@@ -42,6 +43,7 @@ object FrameGen {
             .let { if (it == LEGACY_ENGINE_WINFG) ENGINE_DDFG else it ?: ENGINE_OFF }
         val target = prefs.getInt(gamePrefix + "target", 0)
         if (engine == ENGINE_LSFG && target in ADAPTIVE_TARGETS) return Mode(engine, target = target)
+        if (engine == ENGINE_DDFG_RC4) return Mode(engine, multiplier = 2)
         return Mode(engine, prefs.getInt(gamePrefix + "multiplier", 2).coerceIn(2, 4))
     }
 
@@ -88,6 +90,7 @@ object FrameGen {
 
     fun label(context: Context, mode: Mode): String = when {
         mode.engine == ENGINE_DDFG -> context.getString(R.string.frame_gen_ddfg, mode.multiplier)
+        mode.engine == ENGINE_DDFG_RC4 -> context.getString(R.string.frame_gen_ddfg_rc4)
         mode.engine == ENGINE_LSFG && mode.target > 0 -> context.getString(R.string.frame_gen_lsfg_adaptive, mode.target)
         mode.engine == ENGINE_LSFG -> context.getString(R.string.frame_gen_lsfg, mode.multiplier)
         mode.engine == ENGINE_ZEROFG -> context.getString(R.string.frame_gen_zerofg, mode.multiplier)
@@ -133,11 +136,12 @@ object FrameGen {
                 WaylandCompositor.nativeSetFrameGenTuning(FLOW_SCALE_LSFG, refreshHz)
                 WaylandCompositor.nativeSetFrameGenArmed(true, mode.multiplier, mode.target)
             }
-            ENGINE_DDFG -> {
+            ENGINE_DDFG, ENGINE_DDFG_RC4 -> {
                 WaylandCompositor.nativeSetFrameGenEngine(WaylandCompositor.FG_ENGINE_DDFG)
-                WaylandCompositor.nativeSetDdFgTuning(DDFG_MODEL, DDFG_PERF_PRESET)
+                val rc4 = mode.engine == ENGINE_DDFG_RC4
+                WaylandCompositor.nativeSetDdFgTuning(if (rc4) 5 else DDFG_MODEL, DDFG_PERF_PRESET)
                 WaylandCompositor.nativeSetFrameGenTuning(FLOW_SCALE_DDFG, refreshHz)
-                WaylandCompositor.nativeSetFrameGenArmed(true, mode.multiplier, 0)
+                WaylandCompositor.nativeSetFrameGenArmed(true, if (rc4) 2 else mode.multiplier, 0)
             }
             ENGINE_ZEROFG -> {
                 WaylandCompositor.nativeSetFrameGenEngine(WaylandCompositor.FG_ENGINE_ZEROFG)

@@ -205,9 +205,13 @@ void vkp_framegen_set_tuning(float flow_scale, float refresh_hz) {
 }
 
 void vkp_framegen_set_ddfg_tuning(int model, int perf_preset) {
-    atomic_store(&g_model, model == 3 ? 3 : 4);
+    atomic_store(&g_model, model == 3 ? 3 : model == 5 ? 5 : 4);
     atomic_store(&g_preset, perf_preset < 0 ? 0 : perf_preset > 3 ? 3 : perf_preset);
     atomic_store(&g_cfg_dirty, 1);
+}
+
+int vkp_framegen_ddfg_rc4_compiled(void) {
+    return fge_ddfg_rc4_compiled();
 }
 
 static int start_failed_for(int kind) {

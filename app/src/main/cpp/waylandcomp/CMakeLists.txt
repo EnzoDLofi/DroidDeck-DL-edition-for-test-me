@@ -96,6 +96,11 @@ if (TARGET dxbc AND EXISTS ${DROIDDECK_FRAMEGEN_LSFG_DIR}/lsfg_engine.cpp
             DDFG_UPSTREAM="${DDFG_UPSTREAM}"
             DDFG_CHAIN_HASH="${DDFG_CHAIN_HASH}"
     )
+    if(DROIDDECK_DDFG_RC4)
+        add_subdirectory(${DROIDDECK_FRAMEGEN_DDFG_DIR}/rc4 ${CMAKE_CURRENT_BINARY_DIR}/ddfg-rc4)
+        target_compile_definitions(droiddeckwayland PRIVATE DDFG_ENABLE_RC4=1)
+        target_link_libraries(droiddeckwayland PRIVATE rc4::engine)
+    endif()
     target_link_libraries(droiddeckwayland dxbc atomic zerofg::zerofg)
 else()
     message(STATUS "droiddeckwayland: frame-generation engines NOT built in (standalone build): stub")

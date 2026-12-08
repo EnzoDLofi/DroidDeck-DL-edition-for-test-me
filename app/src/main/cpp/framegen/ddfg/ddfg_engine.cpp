@@ -39,6 +39,10 @@ bool Engine::destroy() {
         DDFG_LOGE("native: could not release the input ring during teardown");
         return false;
     }
+#ifdef DDFG_ENABLE_RC4
+    rc4_.reset();
+    rc4Ready_ = false;
+#endif
     if (timingPool_ && dd_.DestroyQueryPool) dd_.DestroyQueryPool(dev_, timingPool_, nullptr);
     timingPool_ = VK_NULL_HANDLE;
     dev_ = VK_NULL_HANDLE;
@@ -48,6 +52,11 @@ bool Engine::destroy() {
 
 void Engine::abandon() {
     fg_.abandon();
+#ifdef DDFG_ENABLE_RC4
+    // Device teardown reclaims these Vulkan objects; do not call into a lost device.
+    (void)rc4_.release();
+    rc4Ready_ = false;
+#endif
     ring_[0] = Slot{};
     ring_[1] = Slot{};
     timingPool_ = VK_NULL_HANDLE;
@@ -61,7 +70,14 @@ void Engine::abandon() {
 }
 
 bool Engine::init(const VkTable& table, VkPhysicalDevice phys, VkDevice dev,
-                  uint32_t queueFamily, VkQueue queue) {
+                  uint32_t queueFamily, VkQueue queue,
+                  PFN_vkGetInstanceProcAddr gipa, VkInstance instance,
+                  bool rc4FeaturesEnabled) {
+#ifndef DDFG_ENABLE_RC4
+    (void)gipa;
+    (void)instance;
+    (void)rc4FeaturesEnabled;
+#endif
     if (!ddfgVkdInit(table, dd_, id_)) {
         DDFG_LOGE("native: dispatch incomplete; frame generation unavailable");
         return false;
@@ -97,7 +113,35 @@ bool Engine::init(const VkTable& table, VkPhysicalDevice phys, VkDevice dev,
         }
     }
     if (!timingPool_) DDFG_LOGI("native: GPU timing unavailable; using fixed preset");
+#ifdef DDFG_ENABLE_RC4
+    if (rc4FeaturesEnabled && gipa && instance && id_.GetPhysicalDeviceProperties) {
+        VkPhysicalDeviceProperties rc4Props{};
+        id_.GetPhysicalDeviceProperties(phys_, &rc4Props);
+        rc4::CreateInfo rc4Info{};
+        rc4Info.vulkan.instance = instance;
+        rc4Info.vulkan.physical_device = phys_;
+        rc4Info.vulkan.device = dev_;
+        rc4Info.vulkan.get_instance_proc_addr = gipa;
+        rc4Info.backend = rc4::Backend::kCompat;
+        rc4Info.capabilities.effective_api_version = rc4Props.apiVersion;
+        rc4Info.capabilities.synchronization2_enabled = true;
+        rc4Info.capabilities.shader_storage_image_extended_formats_enabled = true;
+        rc4Info.frame_context_count = 3;
+        rc4::Status rc4Status = rc4::Status::kSuccess;
+        rc4_ = rc4::Interpolator::Create(rc4Info, &rc4Status);
+        if (!rc4_)
+            DDFG_LOGE("RC4 backend unavailable (status=%d); retaining the default DDFG backend", (int)rc4Status);
+        else
+            DDFG_LOGI("RC4 experimental backend created (Compat; runtime format checks still apply)");
+    } else {
+        DDFG_LOGI("RC4 experimental backend unavailable: Vulkan 1.3/synchronization2/storage-image features were not enabled");
+    }
+#endif
+#ifdef DDFG_ENABLE_RC4
+    DDFG_LOGI("native: chain ready (10 pipelines, embedded shaders%s)", rc4_ ? ", RC4 experimental" : "");
+#else
     DDFG_LOGI("native: chain ready (10 pipelines, embedded shaders)");
+#endif
     return true;
 }
 
@@ -106,6 +150,18 @@ bool Engine::configure(uint32_t multiplier, uint32_t targetFps, float refreshHz,
     requested.enabled = true;
     requested.multiplier = (int)std::max<uint32_t>(2, multiplier);
     requested.model = (model == 3) ? 3 : 4;
+#ifdef DDFG_ENABLE_RC4
+    if (model == 5) {
+        if (rc4_ && requested.multiplier == 2) {
+            requested.model = 5;
+        } else {
+            DDFG_LOGE("RC4 experimental mode requested but unavailable or multiplier is not 2x; using default DDFG");
+        }
+    }
+#else
+    if (model == 5)
+        DDFG_LOGE("RC4 experimental mode requested but DROIDDECK_DDFG_RC4 is off; using default DDFG");
+#endif
     requested.perfPreset = std::clamp(perfPreset, 0, 3);
     requested.flowScale = std::clamp(flowScale, 0.25f, 1.0f);
 
@@ -115,6 +171,7 @@ bool Engine::configure(uint32_t multiplier, uint32_t targetFps, float refreshHz,
         : requested.perfPreset;
     Config effective = requested;
     effective.perfPreset = candidatePreset;
+    if (effective.model == 5) effective.model = 4;
 
     const float budgetFps = targetFps ? (float)targetFps : (refreshHz > 1.0f ? refreshHz : 60.0f);
     const float candidateBudgetMs = std::clamp(1000.0f / budgetFps, 4.0f, 50.0f);
@@ -134,6 +191,9 @@ bool Engine::configure(uint32_t multiplier, uint32_t targetFps, float refreshHz,
         return false;
     }
 
+#ifdef DDFG_ENABLE_RC4
+    if (cfg_.model != requested.model) rc4SequenceValid_ = false;
+#endif
     cfg_ = requested;
     activePreset_ = candidatePreset;
     if (requested.perfPreset == 3) frameBudgetMs_ = candidateBudgetMs;
@@ -164,7 +224,12 @@ bool Engine::prepare(uint32_t w, uint32_t h, VkFormat fmt) {
     }
     updateGpuTiming();
     if (configPending_) return false;
-    if (builtW_ == w && builtH_ == h && builtFmt_ == fmt && fg_.valid()) return true;
+    if (builtW_ == w && builtH_ == h && builtFmt_ == fmt && fg_.valid()) {
+#ifdef DDFG_ENABLE_RC4
+        if (cfg_.model == 5 && rc4_) (void)prepareRc4(w, h, fmt, true);
+#endif
+        return true;
+    }
 
     const bool formatChanged = fmt != builtFmt_;
     if (!fg_.onResize(VkExtent2D{w, h}, fmt, formatChanged)) {
@@ -191,6 +256,11 @@ bool Engine::prepare(uint32_t w, uint32_t h, VkFormat fmt) {
         }
     }
     builtW_ = w; builtH_ = h; builtFmt_ = fmt;
+#ifdef DDFG_ENABLE_RC4
+    rc4Ready_ = false;
+    rc4SequenceValid_ = false;
+    if (cfg_.model == 5 && rc4_) (void)prepareRc4(w, h, fmt, false);
+#endif
     history_ = 0; curr_ = 0; frames_ = 0;
     timingActive_ = false;
     timingPendingSubmit_ = false;
@@ -202,6 +272,35 @@ bool Engine::prepare(uint32_t w, uint32_t h, VkFormat fmt) {
 }
 
 static_assert(kMaxGenerations <= (uint32_t)FrameGen::kSynthSlots, "each generation needs its own synth slot");
+
+#ifdef DDFG_ENABLE_RC4
+bool Engine::prepareRc4(uint32_t w, uint32_t h, VkFormat fmt, bool waitIdle) {
+    if (!rc4_) return false;
+    if (rc4Attempted_ && rc4Width_ == w && rc4Height_ == h && rc4Format_ == fmt)
+        return rc4Ready_;
+
+    rc4Attempted_ = true;
+    rc4Width_ = w;
+    rc4Height_ = h;
+    rc4Format_ = fmt;
+    rc4Ready_ = false;
+    if (waitIdle && builtW_ != 0 && dd_.DeviceWaitIdle) {
+        const VkResult idle = dd_.DeviceWaitIdle(dev_);
+        if (idle != VK_SUCCESS) {
+            if (idle == VK_ERROR_DEVICE_LOST) unavailable_ = true;
+            DDFG_LOGE("RC4 resize skipped: DeviceWaitIdle returned %d", (int)idle);
+            return false;
+        }
+    }
+
+    const rc4::Status status = rc4_->Resize(w, h, fmt, fmt);
+    rc4Ready_ = status == rc4::Status::kSuccess;
+    if (!rc4Ready_)
+        DDFG_LOGE("RC4 format/size unsupported at %ux%u fmt=%d (status=%d); using default DDFG",
+                  w, h, (int)fmt, (int)status);
+    return rc4Ready_;
+}
+#endif
 
 uint32_t Engine::plan(uint32_t capacity) const {
     if (!valid() || history_ < 2) return 0;
@@ -267,8 +366,54 @@ void Engine::generateInto(VkCommandBuffer cmd, uint32_t generation, uint32_t cou
     dd_.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toWrite);
 
-    fg_.record(cmd, prev.view, curr.view, targetView, alphaFor(generation, count), gmSlot_,
-               generation, generation > 0);
+    bool usedRc4 = false;
+#ifdef DDFG_ENABLE_RC4
+    if (cfg_.model == 5 && rc4_ && rc4Ready_ && generation == 0 && count == 1) {
+        rc4::Image a{};
+        a.image = prev.img;
+        a.view = prev.view;
+        a.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        a.format = builtFmt_;
+        a.width = w;
+        a.height = h;
+        a.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        a.sequence = rc4SequenceValid_ ? rc4Sequence_ : 0;
+
+        rc4::Image b{};
+        b.image = curr.img;
+        b.view = curr.view;
+        b.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b.format = builtFmt_;
+        b.width = w;
+        b.height = h;
+        b.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        b.sequence = rc4Sequence_ + 1;
+
+        rc4::Image out{};
+        out.image = targetImage;
+        out.view = targetView;
+        out.layout = VK_IMAGE_LAYOUT_GENERAL;
+        out.format = builtFmt_;
+        out.width = w;
+        out.height = h;
+        out.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        const rc4::Status status = rc4_->Interpolate(cmd, rc4Slot_, a, b, 0.5f, out);
+        if (status == rc4::Status::kSuccess) {
+            usedRc4 = true;
+            rc4Sequence_ = b.sequence;
+            rc4SequenceValid_ = true;
+            rc4Slot_ = (rc4Slot_ + 1) % 3;
+        } else {
+            rc4Ready_ = false;
+            rc4SequenceValid_ = false;
+            DDFG_LOGE("RC4 recording failed (status=%d); using default DDFG for later frames", (int)status);
+        }
+    }
+#endif
+    if (!usedRc4)
+        fg_.record(cmd, prev.view, curr.view, targetView, alphaFor(generation, count), gmSlot_,
+                   generation, generation > 0);
     if (generation + 1 == count) {
         writeTimingEnd(cmd);
         gmSlot_ = (gmSlot_ + 1) % (uint32_t)FrameGen::kGmSlots;
@@ -346,6 +491,7 @@ void Engine::updateGpuTiming() {
         if (nextPreset != activePreset_) {
             Config effective = cfg_;
             effective.perfPreset = nextPreset;
+            if (effective.model == 5) effective.model = 4;
             if (fg_.configure(effective) && fg_.valid()) {
                 activePreset_ = nextPreset;
                 overBudgetSamples_ = underBudgetSamples_ = 0;
@@ -371,6 +517,9 @@ void Engine::updateGpuTiming() {
 }
 
 void Engine::reset() {
+#ifdef DDFG_ENABLE_RC4
+    rc4SequenceValid_ = false;
+#endif
     history_ = 0;
     frames_ = 0;
     timingActive_ = false;
