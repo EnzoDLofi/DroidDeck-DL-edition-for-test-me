@@ -592,9 +592,11 @@ int vkp_framegen_run(VkCommandBuffer cmd, VkImage scene, VkImageView scene_view,
     if (n_gen) {
         nb = 0;
         const VkAccessFlags generated_access = kind == VKP_FG_ENGINE_ZEROFG
-            ? VK_ACCESS_MEMORY_WRITE_BIT : VK_ACCESS_SHADER_WRITE_BIT;
+            ? VK_ACCESS_MEMORY_WRITE_BIT
+            : VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
         const VkPipelineStageFlags generated_stage = kind == VKP_FG_ENGINE_ZEROFG
-            ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+            : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
         for (uint32_t g = 0; g < n_gen; g++)
             bars[nb++] = (VkImageMemoryBarrier){
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
