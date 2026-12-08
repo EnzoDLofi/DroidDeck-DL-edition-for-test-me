@@ -324,7 +324,7 @@ uint32_t Engine::plan(uint32_t capacity) const {
 }
 
 void Engine::process(VkCommandBuffer cmd, VkImage source, uint32_t w, uint32_t h,
-                     uint32_t generations) {
+                     uint32_t generations, uint64_t sequence) {
     if (!valid()) return;
     timingActive_ = false;
     if (timingPool_ && dd_.CmdResetQueryPool && dd_.CmdWriteTimestamp) {
@@ -364,6 +364,7 @@ void Engine::process(VkCommandBuffer cmd, VkImage source, uint32_t w, uint32_t h
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
         0, 0, nullptr, 0, nullptr, 2, post);
     dst.valid = true;
+    dst.sequence = sequence;
     if (history_ < 2) history_++;
     if (generations == 0) writeTimingEnd(cmd);
     frames_++;
@@ -394,7 +395,7 @@ void Engine::generateInto(VkCommandBuffer cmd, uint32_t generation, uint32_t cou
         a.width = w;
         a.height = h;
         a.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        a.sequence = rc4SequenceValid_ ? rc4Sequence_ : 0;
+        a.sequence = rc4SequenceValid_ ? prev.sequence : 0;
 
         rc4::Image b{};
         b.image = curr.img;
@@ -404,7 +405,7 @@ void Engine::generateInto(VkCommandBuffer cmd, uint32_t generation, uint32_t cou
         b.width = w;
         b.height = h;
         b.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        b.sequence = rc4Sequence_ + 1;
+        b.sequence = curr.sequence;
 
         rc4::Image out{};
         out.image = targetImage;
@@ -418,7 +419,6 @@ void Engine::generateInto(VkCommandBuffer cmd, uint32_t generation, uint32_t cou
         const rc4::Status status = rc4_->Interpolate(cmd, rc4Slot_, a, b, 0.5f, out);
         if (status == rc4::Status::kSuccess) {
             usedRc4 = true;
-            rc4Sequence_ = b.sequence;
             rc4SequenceValid_ = true;
             rc4Slot_ = (rc4Slot_ + 1) % 3;
         } else {

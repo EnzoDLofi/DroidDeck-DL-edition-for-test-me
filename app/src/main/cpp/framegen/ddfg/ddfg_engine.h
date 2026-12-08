@@ -34,7 +34,7 @@ public:
     uint32_t plan(uint32_t capacity) const;
 
     void process(VkCommandBuffer cmd, VkImage source, uint32_t width, uint32_t height,
-                 uint32_t generations);
+                 uint32_t generations, uint64_t sequence);
 
     void generateInto(VkCommandBuffer cmd, uint32_t generation, uint32_t count,
                       VkImage targetImage, VkImageView targetView,
@@ -49,7 +49,7 @@ public:
 
 private:
     struct Slot { VkImage img = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE;
-                  VkImageView view = VK_NULL_HANDLE; bool valid = false; };
+                  VkImageView view = VK_NULL_HANDLE; bool valid = false; uint64_t sequence = 0; };
     bool  makeSlot(Slot& s, uint32_t w, uint32_t h, VkFormat fmt);
     void  destroySlot(Slot& s);
     bool  destroyRing(bool deviceIdleConfirmed = false, bool* deviceLost = nullptr);
@@ -78,7 +78,6 @@ private:
     bool rc4Ready_ = false, rc4Attempted_ = false, rc4SequenceValid_ = false;
     uint32_t rc4Width_ = 0, rc4Height_ = 0, rc4Slot_ = 0;
     VkFormat rc4Format_ = VK_FORMAT_UNDEFINED;
-    uint64_t rc4Sequence_ = 0;
 #endif
     Config   cfg_;
     bool     unavailable_ = false;

@@ -340,7 +340,7 @@ void fge_process(VkCommandBuffer cmd, VkImage source, VkImageView source_view,
         zfg_process(cmd, source, source_view, w, h, fmt, sequence, gens);
         return;
     }
-    if (g_kind == 1) { if (g_ddfg) g_ddfg->process(cmd, source, w, h, gens); return; }
+    if (g_kind == 1) { if (g_ddfg) g_ddfg->process(cmd, source, w, h, gens, sequence); return; }
     if (g_lsfg) g_lsfg->process(cmd, source, w, h, gens);
 }
 
