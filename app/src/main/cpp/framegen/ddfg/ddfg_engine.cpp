@@ -114,31 +114,12 @@ bool Engine::init(const VkTable& table, VkPhysicalDevice phys, VkDevice dev,
     }
     if (!timingPool_) DDFG_LOGI("native: GPU timing unavailable; using fixed preset");
 #ifdef DDFG_ENABLE_RC4
-    if (rc4FeaturesEnabled && gipa && instance && id_.GetPhysicalDeviceProperties) {
-        VkPhysicalDeviceProperties rc4Props{};
-        id_.GetPhysicalDeviceProperties(phys_, &rc4Props);
-        rc4::CreateInfo rc4Info{};
-        rc4Info.vulkan.instance = instance;
-        rc4Info.vulkan.physical_device = phys_;
-        rc4Info.vulkan.device = dev_;
-        rc4Info.vulkan.get_instance_proc_addr = gipa;
-        rc4Info.backend = rc4::Backend::kCompat;
-        rc4Info.capabilities.effective_api_version = rc4Props.apiVersion;
-        rc4Info.capabilities.synchronization2_enabled = true;
-        rc4Info.capabilities.shader_storage_image_extended_formats_enabled = true;
-        rc4Info.frame_context_count = 3;
-        rc4::Status rc4Status = rc4::Status::kSuccess;
-        rc4_ = rc4::Interpolator::Create(rc4Info, &rc4Status);
-        if (!rc4_)
-            DDFG_LOGE("RC4 backend unavailable (status=%d); retaining the default DDFG backend", (int)rc4Status);
-        else
-            DDFG_LOGI("RC4 experimental backend created (Compat; runtime format checks still apply)");
-    } else {
-        DDFG_LOGI("RC4 experimental backend unavailable: Vulkan 1.3/synchronization2/storage-image features were not enabled");
-    }
-#endif
-#ifdef DDFG_ENABLE_RC4
-    DDFG_LOGI("native: chain ready (10 pipelines, embedded shaders%s)", rc4_ ? ", RC4 experimental" : "");
+    rc4Gipa_ = gipa;
+    rc4Instance_ = instance;
+    rc4FeaturesEnabled_ = rc4FeaturesEnabled && gipa && instance &&
+                          id_.GetPhysicalDeviceProperties;
+    DDFG_LOGI("native: chain ready (10 pipelines, embedded shaders%s)",
+              rc4FeaturesEnabled_ ? ", RC4 experimental available on request" : "");
 #else
     DDFG_LOGI("native: chain ready (10 pipelines, embedded shaders)");
 #endif
@@ -152,7 +133,7 @@ bool Engine::configure(uint32_t multiplier, uint32_t targetFps, float refreshHz,
     requested.model = (model == 3) ? 3 : 4;
 #ifdef DDFG_ENABLE_RC4
     if (model == 5) {
-        if (rc4_ && requested.multiplier == 2) {
+        if (requested.multiplier == 2 && initializeRc4()) {
             requested.model = 5;
         } else {
             DDFG_LOGE("RC4 experimental mode requested but unavailable or multiplier is not 2x; using default DDFG");
@@ -300,6 +281,39 @@ bool Engine::prepareRc4(uint32_t w, uint32_t h, VkFormat fmt, bool waitIdle) {
         DDFG_LOGE("RC4 format/size unsupported at %ux%u fmt=%d (status=%d); using default DDFG",
                   w, h, (int)fmt, (int)status);
     return rc4Ready_;
+}
+#endif
+
+#ifdef DDFG_ENABLE_RC4
+bool Engine::initializeRc4() {
+    if (rc4_) return true;
+    if (rc4InitAttempted_) return false;
+    rc4InitAttempted_ = true;
+    if (!rc4FeaturesEnabled_) {
+        DDFG_LOGE("RC4 unavailable: Vulkan 1.3/synchronization2/storage-image features were not enabled");
+        return false;
+    }
+
+    VkPhysicalDeviceProperties props{};
+    id_.GetPhysicalDeviceProperties(phys_, &props);
+    rc4::CreateInfo createInfo{};
+    createInfo.vulkan.instance = rc4Instance_;
+    createInfo.vulkan.physical_device = phys_;
+    createInfo.vulkan.device = dev_;
+    createInfo.vulkan.get_instance_proc_addr = rc4Gipa_;
+    createInfo.backend = rc4::Backend::kCompat;
+    createInfo.capabilities.effective_api_version = props.apiVersion;
+    createInfo.capabilities.synchronization2_enabled = true;
+    createInfo.capabilities.shader_storage_image_extended_formats_enabled = true;
+    createInfo.frame_context_count = 3;
+    rc4::Status status = rc4::Status::kSuccess;
+    rc4_ = rc4::Interpolator::Create(createInfo, &status);
+    if (!rc4_) {
+        DDFG_LOGE("RC4 backend unavailable (status=%d); retaining the default DDFG backend", (int)status);
+        return false;
+    }
+    DDFG_LOGI("RC4 experimental backend initialized on demand (Compat; runtime format checks still apply)");
+    return true;
 }
 #endif
 

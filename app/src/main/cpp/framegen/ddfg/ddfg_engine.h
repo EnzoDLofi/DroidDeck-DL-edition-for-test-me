@@ -57,6 +57,7 @@ private:
     void updateGpuTiming();
     void writeTimingEnd(VkCommandBuffer cmd);
 #ifdef DDFG_ENABLE_RC4
+    bool initializeRc4();
     bool prepareRc4(uint32_t width, uint32_t height, VkFormat format, bool waitIdle);
 #endif
 
@@ -71,6 +72,9 @@ private:
     FrameGen fg_;
 #ifdef DDFG_ENABLE_RC4
     std::unique_ptr<rc4::Interpolator> rc4_;
+    PFN_vkGetInstanceProcAddr rc4Gipa_ = nullptr;
+    VkInstance rc4Instance_ = VK_NULL_HANDLE;
+    bool rc4FeaturesEnabled_ = false, rc4InitAttempted_ = false;
     bool rc4Ready_ = false, rc4Attempted_ = false, rc4SequenceValid_ = false;
     uint32_t rc4Width_ = 0, rc4Height_ = 0, rc4Slot_ = 0;
     VkFormat rc4Format_ = VK_FORMAT_UNDEFINED;
