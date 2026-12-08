@@ -698,10 +698,15 @@ jobs:
           DROIDDECK_BUILD_LABEL: ${{ steps.build-label.outputs.label }}
           SGDB_API_KEY: ${{ secrets.SGDB_API_KEY }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           python3 tools/powervr/fetch.py
           python3 tools/release/runtime_inputs.py record
-          ./gradlew assembleRelease --console=plain -PndkVersion="$NDK_VERSION" 2>&1 | tee /tmp/build.log
+          rc4_args=()
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            bash tools/ci/install-ubuntu-packages.sh glslang-tools spirv-tools
+            rc4_args=(-PdroiddeckDdfgRc4=true)
+          fi
+          ./gradlew assembleRelease --console=plain -PndkVersion="$NDK_VERSION" "${rc4_args[@]}" 2>&1 | tee /tmp/build.log
           python3 tools/release/check_session_assets.py app/build/outputs/apk/release/app-release.apk
           python3 tools/release/runtime_inputs.py apk app/build/outputs/apk/release/app-release.apk
 
