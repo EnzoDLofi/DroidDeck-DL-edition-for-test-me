@@ -1,6 +1,6 @@
 #version 450
 // ─────────────────────────────────────────────────────────────────────────────
-// Experimental synthesis shader: reuse squared flow magnitudes in FB consistency residual.
+// synthesis shader:
 // win-fg — interpolated-frame synthesis (models 3 & 4 back end).
 //
 // CLEAN-ROOM STATEMENT
