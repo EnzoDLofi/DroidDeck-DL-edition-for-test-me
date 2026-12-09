@@ -417,7 +417,7 @@ bool Engine::makeSlot(Slot& s, uint32_t w, uint32_t h, VkFormat fmt) {
     ii.imageType = VK_IMAGE_TYPE_2D; ii.extent = {w, h, 1};
     ii.mipLevels = 1; ii.arrayLayers = 1; ii.format = fmt;
     ii.tiling = VK_IMAGE_TILING_OPTIMAL; ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (dd_.CreateImage(dev_, &ii, nullptr, &s.img) != VK_SUCCESS) return false;
 
