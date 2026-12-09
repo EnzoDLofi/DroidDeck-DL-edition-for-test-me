@@ -1,6 +1,6 @@
 #version 450
 // ─────────────────────────────────────────────────────────────────────────────
-// Production synthesis shader: reuse flow scaling + squared content-difference gate.
+// Experimental synthesis shader: reuse squared flow magnitudes in FB consistency residual.
 // win-fg — interpolated-frame synthesis (models 3 & 4 back end).
 //
 // CLEAN-ROOM STATEMENT
@@ -157,9 +157,12 @@ void main() {
             vec4 backFlowA = texture(uFlowFwd, qA);
             vec2 backA = backFlowA.xy * flowToUv;
             eA = abs(luma(C0) - luma(texture(uCurr, qA).rgb));
-            float flowMagA = length(flowA);
-            float backMagA = length(backA);
-            float residualMagA = length(flowA + backA);
+            float flowMagSqA = dot(flowA, flowA);
+            float backMagSqA = dot(backA, backA);
+            float flowMagA = sqrt(flowMagSqA);
+            float backMagA = sqrt(backMagSqA);
+            float residualSqA = max(flowMagSqA + backMagSqA + 2.0 * dot(flowA, backA), 0.0);
+            float residualMagA = sqrt(residualSqA);
             float scaleA = flowMagA + backMagA + invDim.x;
             float confA = clamp(pFlowA.w, 0.0, 1.0) * clamp(backFlowA.w, 0.0, 1.0);
             consistA = confA * exp(-residualMagA / scaleA);
@@ -174,9 +177,12 @@ void main() {
             vec4 backFlowB = texture(uFlowBwd, qB);
             vec2 backB = backFlowB.xy * flowToUv;
             eB = abs(luma(C1) - luma(texture(uPrev, qB).rgb));
-            float flowMagB = length(flowB);
-            float backMagB = length(backB);
-            float residualMagB = length(flowB + backB);
+            float flowMagSqB = dot(flowB, flowB);
+            float backMagSqB = dot(backB, backB);
+            float flowMagB = sqrt(flowMagSqB);
+            float backMagB = sqrt(backMagSqB);
+            float residualSqB = max(flowMagSqB + backMagSqB + 2.0 * dot(flowB, backB), 0.0);
+            float residualMagB = sqrt(residualSqB);
             float scaleB = flowMagB + backMagB + invDim.x;
             float confB = clamp(pFlowB.w, 0.0, 1.0) * clamp(backFlowB.w, 0.0, 1.0);
             consistB = confB * exp(-residualMagB / scaleB);
