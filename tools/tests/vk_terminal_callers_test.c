@@ -1,5 +1,3 @@
-/* Compiled with the complete, unmodified production translation unit. The
- * compositor's take_shm/take_pixel functions are inserted verbatim by Python. */
 #include "vk_present.c"
 #include <assert.h>
 
@@ -16,8 +14,6 @@ static VkResult idle_answer, fence_answer, acquire_answer, present_answer;
 static unsigned fail_acquire_at, fence_timeouts;
 static int generated;
 
-/* Every work-issuing callback is an oracle: no GPU operation after a terminal
- * result. Object destruction is counted separately for genuine device loss. */
 static void live(void) { assert(g_dev_state == 1); ++operations; }
 static VkResult acquire(VkDevice d, VkSwapchainKHR s, uint64_t t, VkSemaphore a, VkFence f, uint32_t *i) {
     live(); ++acquires; *i = 0;
@@ -58,8 +54,6 @@ static void destroy_image(VkDevice d, VkImage i, const VkAllocationCallbacks *a)
 static void free_memory(VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks *a) { ++destroys; }
 static void unmap(VkDevice d, VkDeviceMemory m) { ++destroys; }
 
-/* External modules are not the subject of this fault injection. Their declared
- * signatures remain checked by the production headers. */
 int __android_log_print(int p, const char *t, const char *f, ...) { return 0; }
 void droiddeck_log(const char *t, const char *f, ...) {}
 void droiddeck_on_first_frame(void) {}
@@ -143,7 +137,6 @@ struct surface {
     struct vkp_image *shm_img;
     struct wl_resource *resource;
     int buf_w, buf_h, buf_alpha, has_content, black_fill;
-    /* Read by take_shm's game-frame detection; with no damage it stays off here. */
     int src_set; float src[4];
     struct damage_list damage_buf, damage_local;
     struct surface *parent; enum surface_role role; int mapped;
@@ -179,7 +172,6 @@ static struct dmabuf_buffer *get_dmabuf(struct wl_resource *buffer) {
     assert(buffer);
     return buffer->dmabuf ? &dmabuf_fixture : NULL;
 }
-/* COMPOSITOR_CALLERS */
 
 static void setup(int extra) {
     g_vk = (struct vk_api){.AcquireNextImageKHR = acquire, .DeviceWaitIdle = idle,
@@ -214,8 +206,6 @@ static void setup(int extra) {
     g_fence = (VkFence)(uintptr_t)40;
 }
 
-/* Probe the public GPU entry points after a terminal result. This includes an
- * active off-screen pass and consumed release fds, not just the render guard. */
 static int blit_one(struct vkp_image *src, struct vkp_image *dst, int wait_fd) {
     const struct vkp_blit b = {.src = src, .dst = dst, .wait_fd = wait_fd};
     return vkp_blit_images(&b, 1);

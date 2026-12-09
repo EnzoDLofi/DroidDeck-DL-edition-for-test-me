@@ -177,8 +177,6 @@ void fge_device_lost(void) {
         if (g_ddfg->destroy()) g_ddfg.reset();
         else g_retained_ddfg.push_back(std::move(g_ddfg));
     }
-    // The device is being torn down. Unknown-completion resources must not be
-    // passed to Vulkan destruction calls; the VkDevice teardown reclaims them.
     for (auto& engine : g_retained_ddfg) engine->abandon();
     g_retained_ddfg.clear();
     g_kind = -1;

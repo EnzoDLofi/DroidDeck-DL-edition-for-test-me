@@ -117,8 +117,6 @@ static int dev_init(void);
 static void device_lost(const char *where);
 static const char *vk_result_name(VkResult r);
 
-/* Why the compositor cannot present ("" while it can). Logged as a DD_PRESENT_FAULT line, read
- * back over JNI, and shown on the session-ended screen instead of a silent black one. */
 static char g_fault[256];
 static char g_swap_reason[160];
 static pthread_mutex_t g_fault_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -152,7 +150,6 @@ const char *vkp_fault(void) {
     return copy;
 }
 
-/* The driver that answered for the display, as the driver itself reports it. */
 static char g_display_driver[320];
 const char *vkp_display_driver(void) { return g_display_driver; }
 static VkInstance g_inst;
@@ -237,8 +234,6 @@ static VkResult timed_wait(VkFence fence, uint64_t timeout) {
     VkResult r = g_vk.WaitForFences(g_dev, 1, &fence, VK_TRUE, timeout);
     if (r == VK_TIMEOUT) {
         droiddeck_log("gpu", "GPU fence delayed: retaining frame resources until completion");
-        /* A scheduling delay does not invalidate the device. Keep this submission's
-         * resources and call stack alive, as the main render path already does. */
         do {
             r = g_vk.WaitForFences(g_dev, 1, &fence, VK_TRUE, UINT64_MAX);
         } while (r == VK_TIMEOUT);
@@ -803,8 +798,6 @@ static int is_proprietary(VkDriverId id) {
            id == VK_DRIVER_ID_BROADCOM_PROPRIETARY;
 }
 
-/* What really loaded: adrenotools falls back to the vendor driver when the requested one fails
- * to load (hook_impl.cpp), so the name asked for is not proof of the driver in use. */
 static void log_display_driver(void) {
     PFN_vkGetPhysicalDeviceProperties2 props2 = g_vk.GetPhysicalDeviceProperties2;
     VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
@@ -953,7 +946,6 @@ static int dev_init_once(void) {
     if (want_sem_fd) dev_exts[n_dev_exts++] = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
     g_ahb_import = has_ext(exts, ne, VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) &&
                    has_ext(exts, ne, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
-    /* The present path's own AHB import (#561) stays on the phone's own driver. */
     const int want_ahb = !g_library_name && g_ahb_import;
     if (g_ahb_import) {
         dev_exts[n_dev_exts++] = VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME;
@@ -1614,10 +1606,6 @@ static int foreign_image(const struct vkp_image *img) {
     return vkp_linear_dmabuf_foreign_image(img->dmabuf, img->staged);
 }
 
-/* Return client sources to FOREIGN after their final read. The consuming paths
- * wait for our fence before Wayland can release an ordinary dma-buf or an
- * android_wlegl AHardwareBuffer. Producer-fence synchronization is separate from
- * these image-layout and ownership transfers. */
 static void release_external_client_image(VkCommandBuffer cmd, struct vkp_image *img) {
     struct vkp_external_client_barrier_pair pair;
     if (!img || !vkp_external_client_barrier_pair(
@@ -1714,7 +1702,6 @@ struct vkp_image *vkp_image_from_android_buffer(AHardwareBuffer *buffer) {
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     result = g_vk.CreateImage(g_dev, &create, NULL, &img->image);
     if (result != VK_SUCCESS) goto fail;
-    /* AHB image requirements are not queryable before binding. The AHB query supplies them. */
     uint32_t memory_type = 0;
     while (!(props.memoryTypeBits & (1u << memory_type))) memory_type++;
     VkImportAndroidHardwareBufferInfoANDROID import = {
@@ -1856,8 +1843,6 @@ struct vkp_image *vkp_image_import_dmabuf(int fd, uint32_t drm_format, uint64_t 
     const int modifier_sampled = !as_blit_dst && g_drm_modifiers && g_vk.GetPhysicalDeviceImageFormatProperties2 &&
                                  modifier_importable(img->fmt, modifier, sampled_usage);
     img->sampled = !as_blit_dst && (through_buffer ? optimal_sampled(img->fmt) : modifier_sampled);
-    /* Each new format/modifier/size a client hands over, once, for the graphics report: a colour
-     * or swizzle mismatch on a non-Adreno driver shows up as the pair it arrived as. */
     {
         static struct { uint32_t fmt; uint64_t mod; int w, h; } seen[32];
         static int nseen;
@@ -1874,9 +1859,6 @@ struct vkp_image *vkp_image_import_dmabuf(int fd, uint32_t drm_format, uint64_t 
         }
     }
 
-    /* Venus reports a row pitch of 0 for gamescope's 1x1 root buffer, and a zero pitch fails
-     * vkCreateImage, which left the whole window unshown (David Cimo). One packed, 64-byte aligned
-     * row is what a linear buffer that small holds. */
     if (stride == 0 && modifier == 0) stride = ((uint32_t)w * 4 + 63) & ~63u;
     if (through_buffer) {
         VkBufferImageCopy linear_copy;
@@ -2722,7 +2704,6 @@ static int render_impl(int scene_w, int scene_h, const struct vkp_draw *draws, i
                    1 + vkp_framegen_extra_images(), vkp_framegen_extra_images() ? "s" : "");
         destroy_swapchain();
     }
-    /* A black refresh carries no HDR frame; it keeps the swapchain's colour mode rather than flipping it. */
     const int want_hdr = (g_plain_frame && !hf) ? (g_swapchain && g_swap_is_hdr)
                                                 : (hf && !hf->tonemap && g_colorspace_ext && !g_swap_hdr_unavailable);
     if (g_swapchain && want_hdr != g_swap_is_hdr) {
@@ -2964,12 +2945,7 @@ static int render_impl(int scene_w, int scene_h, const struct vkp_draw *draws, i
         if (k > 0) {
             VkResult ark;
             if (acquire_image(k, 0, &img, &ark) != 0) {
-                /* Teardown may have retained this frame's pending work, or
-                 * acquire may have reported real device loss. Neither permits
-                 * a completion-marker submit or another fence wait. */
                 if (g_dev_state != 1) {
-                    /* A failed acquire for a generated present terminates this
-                     * frame's timing interval even if no history update was staged. */
                     vkp_framegen_timing_aborted();
                     if (history_staged) zfg_discard_history_update();
                     return -1;
@@ -2992,8 +2968,6 @@ static int render_impl(int scene_w, int scene_h, const struct vkp_draw *draws, i
         }
         const int last = (k + 1 == presents);
         VkPipelineStageFlags wait = VK_PIPELINE_STAGE_TRANSFER_BIT;
-        /* A present-wait semaphore is reused only after this exact swapchain image
-         * has been acquired again; a frame-slot fence cannot prove present completion. */
         if (img >= g_rnd_count || !g_rnds[img]) {
             droiddeck_log("error", "present: image index %u exceeds semaphore count %u",
                           img, g_rnd_count);
@@ -3418,7 +3392,6 @@ static struct {
     int active;
     VkImage result;
     int rw, rh;
-    /* The layer buffers' size: rw x rh, or the spatial filter's output when it runs on each frame after generation. */
     int ow, oh;
     int post_upscale;
     int ngen;

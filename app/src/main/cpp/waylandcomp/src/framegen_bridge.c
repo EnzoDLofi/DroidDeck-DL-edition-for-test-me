@@ -86,8 +86,6 @@ static _Atomic int g_hang_strikes;
 static int g_submitted_since_ready;
 static uint64_t g_generated_at_ready;
 
-// A driver that hangs on the engine's shaders loses the device on its first generated frame after every
-// recovery, so the compositor would recover and hang again for as long as frame generation stays armed.
 static int framegen_loss_strike(int submitted, uint64_t completed_since_ready) {
     if (!submitted || completed_since_ready >= FG_PROVEN_FRAMES) {
         atomic_store(&g_hang_strikes, 0);
@@ -106,8 +104,6 @@ static int64_t now_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-/* The pair the last run made, for the display probe and the pacer: when its real frame reached the
- * compositor, the game moment each generated frame shows, and the refresh the pacer timed each for. */
 static _Atomic int g_pacer_on;
 static int g_layer_path;
 static int g_out_gens;
@@ -275,7 +271,6 @@ void vkp_framegen_device_ready(VkDevice dev, VkQueue queue, uint32_t qfam, int f
           fge_caps_ok(VKP_FG_ENGINE_ZEROFG) ? "available" : "unavailable");
 }
 
-// The compositor reports one loss twice: when it happens and again while releasing the lost device.
 static int framegen_count_loss(void) {
     if (atomic_exchange(&g_dev_lost, 1)) return 0;
     int failed = framegen_loss_strike(g_submitted_since_ready, g_total_generated - g_generated_at_ready);

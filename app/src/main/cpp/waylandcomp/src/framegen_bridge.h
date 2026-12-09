@@ -26,24 +26,15 @@ void vkp_framegen_device_lost(void);
 
 int vkp_framegen_active(void);
 int vkp_framegen_extra_images(void);
-/* 1 when the next run's frames are shown through the scene layer's timed group, 0 through the swapchain's FIFO. */
 void vkp_framegen_set_layer_timing(int layer);
-/* ZeroFG's pacer (include/zerofg/inline_pacer.h) times the layer's frames instead of the layer's own spacing. */
 void vkp_framegen_set_pacer(int on);
-/* 1 when the layer pass presents the real frame itself after its generated frames (the composed route): only
- * then can the pacer time the whole group. The direct route keeps the layer's own timing. */
 void vkp_framegen_set_paced_route(int composed);
-/* Reset pacing history when a planned real-frame pair is aborted before presentation. */
 void vkp_framegen_pacer_abort(void);
-/* Refresh planned for output k of the last run (k == gens: its real frame; 0: use layer timing). */
 void vkp_framegen_output_planned(int k, int gens, int64_t *planned);
-/* The last run's GPU work finished (the compositor's fence signalled). */
 void vkp_framegen_completed(void);
-/* Resolve DDFG GPU timestamp samples against compositor command-buffer submission. */
 void vkp_framegen_timing_submitted(void);
 void vkp_framegen_timing_completed(void);
 void vkp_framegen_timing_aborted(void);
-/* A real frame the pacer timed for planned_ns was shown at shown_ns. */
 void vkp_framegen_real_shown(int64_t planned_ns, int64_t shown_ns);
 int vkp_framegen_run(VkCommandBuffer cmd, VkImage scene, VkImageView scene_view, int w, int h,
                      VkFormat fmt, VkImage gens[VKP_FG_MAX_GENERATIONS]);

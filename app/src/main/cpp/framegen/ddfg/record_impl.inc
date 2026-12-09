@@ -465,7 +465,6 @@ void FrameGen::record(VkCommandBuffer cmd, VkImageView prevView, VkImageView cur
     const bool frEngaged = (cfg_.frMode != 2) && (cfg_.frIters > 0);
 
     if (!reuseFlow) {
-        // Batch fresh-image transitions that share the same stage and access masks.
         std::array<VkImageMemoryBarrier, 4 * kLevels + 1> initBarriers{};
         size_t initBarrierCount = 0;
         auto addInitBarrier = [&](VkImage image) {
@@ -488,8 +487,6 @@ void FrameGen::record(VkCommandBuffer cmd, VkImageView prevView, VkImageView cur
             addInitBarrier(flowRegA_.image);
             addInitBarrier(flowRegB_.image);
         }
-        // The final flow level is cleared through TRANSFER_DST_OPTIMAL below;
-        // the other levels can use the common initialization barrier.
         for (int l = flowFinest_; l < kLevels - 1; ++l) addInitBarrier(flowLvl_[l].image);
         if (initBarrierCount != 0) {
             dd_->CmdPipelineBarrier(cmd,
@@ -568,11 +565,7 @@ void FrameGen::record(VkCommandBuffer cmd, VkImageView prevView, VkImageView cur
                 if (it + 1 < cfg_.frIters) bar(*outImg);
                 last = outImg;
             }
-            // Make the final regularization write visible to the expansion pass.
             bar(*last);
-            // Expansion reads the final regularization image directly through
-            // a descriptor set selected for the final ping-pong target.
-            // Avoid the intermediate image copy into flowLvl_[F].
         }
         {
             static int lastFr = -1;

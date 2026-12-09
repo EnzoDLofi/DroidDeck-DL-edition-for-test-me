@@ -281,8 +281,6 @@ void FrameGen::initializeImage(VkCommandBuffer cmd, VkImage img, VkImageLayout t
 bool FrameGen::destroy() {
     if (!device_) return true;
     if (!deviceLost_) {
-        // A previous wait failure leaves completion unknown, but a later
-        // teardown attempt may safely retry the wait before releasing resources.
         if (!dd_ || !dd_->DeviceWaitIdle) {
             ready_ = false;
             completionUnknown_ = true;

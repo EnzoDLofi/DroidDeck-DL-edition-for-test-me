@@ -36,9 +36,7 @@ void fge_timing_submitted(void);
 void fge_timing_completed(void);
 void fge_timing_aborted(void);
 void fge_set_layer_timing(int layer);
-/* The phases the pacer chose for the next pair's generated frames (engines that can take any phase). */
 void fge_set_phases(const float *phases, uint32_t count);
-/* The phase generated frame [index] of [count] shows. */
 float fge_phase(uint32_t index, uint32_t count);
 
 uint32_t fge_pacer_plan(uint32_t multiplier, int64_t period_ns, int64_t vsync_ns, int64_t issue_ns, uint32_t max_generated,

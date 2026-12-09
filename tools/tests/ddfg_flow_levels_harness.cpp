@@ -324,7 +324,6 @@ void record(ddfg::FrameGen &fg, int model, uint32_t width, uint32_t height, unsi
     add(LUMA, 0); add(LUMA, 0);
     for (int level = 1; level < levels; level++) { add(DOWNSAMPLE, level); add(DOWNSAMPLE, level); }
     expected.push_back({GLOBAL_MOTION, 8, 1, 1});
-    // The mock does not execute GM reduction, so gmEngaged_ remains false and prewarp is skipped.
     for (int level = levels - 1; level >= fg.flowFinest(); level--) add(model == 4 ? FLOW4 : FLOW3, level);
     for (int i = 0; i < 4; i++) add(FLOW_REG, fg.flowFinest());
     add(model == 4 ? EXPAND4 : EXPAND3, 0);
