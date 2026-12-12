@@ -16,18 +16,46 @@ jobs:
           set -euo pipefail
           package=virglrenderer-android_1.3.0-1_aarch64.deb
           digest=f1a7297bc0edf701b2955fcc9ba679707e092e1b78d9f1d620ba9e4567aa0c5b
+          path="pool/main/v/virglrenderer-android/$package"
           urls=(
-            "https://packages.termux.dev/apt/termux-main/pool/main/v/virglrenderer-android/$package"
-            "https://mirrors.aliyun.com/termux/termux-main/pool/main/v/virglrenderer-android/$package"
-            "https://mirrors.krnk.org/apt/termux/termux-main/pool/main/v/virglrenderer-android/$package"
-            "https://termux.librehat.com/apt/termux-main/pool/main/v/virglrenderer-android/$package"
-            "https://mirrors.ravidwivedi.in/termux/apt/termux-main/pool/main/v/virglrenderer-android/$package"
-            "https://mirrors.qlu.edu.cn/termux/apt/termux-main/pool/main/v/virglrenderer-android/$package"
+            "https://packages.termux.dev/apt/termux-main/$path"
+            "https://packages-cf.termux.dev/apt/termux-main/$path"
+            "https://mirror.ufscar.br/termux/termux-main/$path"
+            "https://mirror.freedif.org/termux/termux-main/$path"
+            "https://mirror.jeonnam.school/termux/termux-main/$path"
+            "https://mirror.meowsmp.net/termux/termux-main/$path"
+            "https://mirror.nag.albony.in/termux/termux-main/$path"
+            "https://mirror.nevacloud.com/applications/termux/termux-main/$path"
+            "https://mirror.rinarin.dev/termux/termux-main/$path"
+            "https://mirror.twds.com.tw/termux/termux-main/$path"
+            "https://mirrors.cbrx.io/apt/termux/termux-main/$path"
+            "https://mirrors.aliyun.com/termux/termux-main/$path"
+            "https://mirrors.bfsu.edu.cn/termux/apt/termux-main/$path"
+            "https://mirrors.cernet.edu.cn/termux/apt/termux-main/$path"
+            "https://mirrors.cqupt.edu.cn/termux/termux-main/$path"
+            "https://mirrors.hust.edu.cn/termux/apt/termux-main/$path"
+            "https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main/$path"
+            "https://mirrors.ustc.edu.cn/termux/termux-main/$path"
+            "https://mirrors.zju.edu.cn/termux/apt/termux-main/$path"
+            "https://ftp.agdsn.de/termux/termux-main/$path"
+            "https://ftp.fau.de/termux/termux-main/$path"
+            "https://ftp.icm.edu.pl/pub/Linux/dist/termux/termux-main/$path"
+            "https://grimler.se/termux/termux-main/$path"
+            "https://mirror.accum.se/mirror/termux.dev/termux-main/$path"
+            "https://termux.librehat.com/apt/termux-main/$path"
+            "https://mirror.fcix.net/termux/termux-main/$path"
+            "https://mirror.mwt.me/termux/main/$path"
+            "https://mirror.vern.cc/termux/termux-main/$path"
+            "https://mirrors.utermux.dev/termux/termux-main/$path"
+            "https://mirrors.middlendian.com/termux/termux-main/$path"
+            "https://mirrors.ravidwivedi.in/termux/apt/termux-main/$path"
+            "https://mirrors.qlu.edu.cn/termux/apt/termux-main/$path"
+            "https://mirrors.krnk.org/apt/termux/termux-main/$path"
           )
           mkdir -p dist
           downloaded=false
           for url in "${urls[@]}"; do
-            if curl -fL --retry 2 --connect-timeout 20 -o "dist/$package" "$url"; then
+            if curl -fL --retry 1 --connect-timeout 15 --max-time 90 -o "dist/$package" "$url"; then
               downloaded=true
               break
             fi
