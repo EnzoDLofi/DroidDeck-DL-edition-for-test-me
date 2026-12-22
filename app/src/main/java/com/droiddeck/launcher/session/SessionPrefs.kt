@@ -1409,7 +1409,6 @@ object SessionPrefs {
 
     fun cursorSizePercentConfigured(context: Context): Boolean =
         prefs(context).contains("cursorSizePercent")
-
     fun cursorSizePercent(context: Context): Int =
         prefs(context).getInt("cursorSizePercent", 100).takeIf { it in CURSOR_SIZE_PERCENT_OPTIONS } ?: 100
 
