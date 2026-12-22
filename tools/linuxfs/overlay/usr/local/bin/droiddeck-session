@@ -1042,7 +1042,6 @@ if [ -z "${DD_INSIDE:-}" ]; then
     esac
   elif [ "$mode" = steam ] && [ "${DD_CURSOR_SIZE_PERCENT:-100}" != 100 ]; then
     echo "== gamescope: cursor size setting unavailable; selected executable or installed archive lacks patch 0160"
-  fi
   if [ "${game_size:-0}" != 1 ] && { [ "$nested" != "$width" ] || [ "$nested_h" != "$height" ]; }; then
     args+=(-S stretch)
     export DD_STRETCHED=1 DD_STRETCH_OUTPUT="${width}x${height}" DD_STRETCH_GAME="${nested}x${nested_h}"
