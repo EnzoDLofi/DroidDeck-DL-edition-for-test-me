@@ -2454,7 +2454,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
             onCursorSizePercent = { percent ->
                 SessionPrefs.setCursorSizePercent(this@SessionActivity, percent)
                 cursorSizePercent = percent
-            }
+            },
             onControllerOpacity = menuOnControllerOpacity,
             onRumble = menuOnRumble,
             onSteamMenu = if (SessionState.mode == SessionService.MODE_STEAM) ({ sendSteamGuide() }) else null,
