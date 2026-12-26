@@ -440,6 +440,7 @@ static int compact_names(struct listing *l) {
   if (block) {
     block->used = write;
     used += write;
+    for (struct name_block *unused = block->next; unused; unused = unused->next) unused->used = 0;
   }
 
   struct name_block **link = &l->names;
