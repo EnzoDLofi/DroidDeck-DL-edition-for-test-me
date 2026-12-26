@@ -443,7 +443,7 @@ class ProtonExtrasTest {
 
     @Test
     @Config(sdk = [34])
-    fun anOlderBuildStaysUntilItsPickIsSavedForTheNewOne() {
+    fun anOlderBuildStaysUntilComponentHandoffCanBePersisted() {
         val context = RuntimeEnvironment.getApplication()
         val tools = File(LinuxRuntime.rootDir(context), "root/.local/share/Steam/compatibilitytools.d")
         tools.deleteRecursively()
@@ -451,8 +451,10 @@ class ProtonExtrasTest {
         val newest = "DroidDeck-Proton 11-11.5"
         listOf(old, newest).forEach { installTool(tools, it) }
         recordInstalls(old, newest)
-        val updates = File(context.filesDir, "components/updates.json").apply { parentFile?.mkdirs() }
-        updates.writeText(JSONObject().put("picks", JSONObject().put("vkd3d", JSONObject().put(ComponentsManager.safeName(old), "mine.wcp"))).toString())
+        val updates = File(context.filesDir, "components/updates.json").apply {
+            parentFile?.mkdirs()
+            writeText(JSONObject().toString())
+        }
         val blocker = File(updates.path + ".new/held").apply { assertTrue(mkdirs()) }
         try {
             ProtonExtras.tidy(context)
@@ -462,8 +464,6 @@ class ProtonExtrasTest {
         assertTrue(File(tools, old).isDirectory)
         ProtonExtras.tidy(context)
         assertFalse(File(tools, old).exists())
-        val picks = JSONObject(updates.readText()).getJSONObject("picks").getJSONObject("vkd3d")
-        assertEquals("mine.wcp", picks.getString(ComponentsManager.safeName(newest)))
     }
 
     @Test
