@@ -3708,7 +3708,7 @@ static void render_scene(int64_t scene_clock_ns) {
         }
         wl_list_for_each(s, &g_surfaces, link) {
             if (s->drawn) feedback_present_all(&s->feedback, t);
-            else if (!s->acquire_unwaited)
+            else if (!s->acquire_unwaited && !s->redraw_pending)
                 g_pace.undrawn += feedback_discard_all(&s->feedback);
         }
         fire_all_frames();
