@@ -1044,9 +1044,10 @@ int main(void) {
   /* Verify removal invalidates idx and subsequent lookup rebuilds cleanly */
   find_entry(l, "Shader_0250.bin", 0, &exact, &folded);
   assert(exact < l->n);
-  free(l->e[exact].name);
+  l->name_bytes -= (size_t)l->e[exact].namelen + 1;
   memmove(&l->e[exact], &l->e[exact + 1], (l->n - exact - 1) * sizeof(l->e[0]));
   l->n--;
+  assert(compact_names(l) == 0);
   idx_reset(l);
   h = folded_hash_len("Shader_0250.bin", &nl, &asc);
   assert(named(l, "Shader_0250.bin", nl, h) == 0);
