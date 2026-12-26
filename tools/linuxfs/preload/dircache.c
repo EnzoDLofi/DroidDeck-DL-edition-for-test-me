@@ -74,7 +74,7 @@ struct listing {
   size_t n, cap;
   struct entry *e;
   struct name_block *names, *names_tail;
-  size_t names_used, name_bytes;
+  size_t names_used, name_bytes, names_capacity;
   uint32_t *idx;
   size_t idx_mask;
   size_t non_ascii_count;
@@ -399,7 +399,8 @@ static char *store_name(struct listing *l, const char *name, size_t namelen) {
   size_t need = namelen + 1;
   struct name_block *block = l->names_tail;
   if (block == NULL || block->cap - block->used < need) {
-    size_t cap = need > NAME_BLOCK_SIZE ? need : (l->names == NULL ? NAME_FIRST_BLOCK_SIZE : NAME_BLOCK_SIZE);
+    size_t block_size = l->names == NULL ? NAME_FIRST_BLOCK_SIZE : NAME_BLOCK_SIZE;
+    size_t cap = need > block_size ? need : block_size;
     if (cap > SIZE_MAX - sizeof(*block)) return NULL;
     block = malloc(sizeof(*block) + cap);
     if (block == NULL) return NULL;
@@ -409,6 +410,7 @@ static char *store_name(struct listing *l, const char *name, size_t namelen) {
     if (l->names_tail) l->names_tail->next = block;
     else l->names = block;
     l->names_tail = block;
+    l->names_capacity += cap;
   }
   char *copy = block->data + block->used;
   memcpy(copy, name, need);
@@ -418,39 +420,45 @@ static char *store_name(struct listing *l, const char *name, size_t namelen) {
 }
 
 static int compact_names(struct listing *l) {
-  if (l->names_used <= l->name_bytes * 2 + NAME_BLOCK_SIZE) return 0;
+  if (l->names_capacity <= l->name_bytes * 2 + NAME_BLOCK_SIZE) return 0;
+
+  struct name_block *block = l->names;
+  size_t write = 0, used = 0;
+  for (size_t i = 0; i < l->n; i++) {
+    size_t need = (size_t)l->e[i].namelen + 1;
+    while (block && block->cap - write < need) {
+      block->used = write;
+      used += write;
+      block = block->next;
+      write = 0;
+    }
+    if (!block) return -1;
+    memmove(block->data + write, l->e[i].name, need);
+    l->e[i].name = block->data + write;
+    write += need;
+  }
+  if (block) {
+    block->used = write;
+    used += write;
+  }
 
   struct name_block **link = &l->names;
   struct name_block *tail = NULL;
-  size_t i = 0, used = 0;
+  size_t capacity = 0;
   while (*link) {
-    struct name_block *block = *link;
-    size_t write = 0;
-    uintptr_t start = (uintptr_t)block->data;
-    uintptr_t end = start + block->cap;
-
-    while (i < l->n) {
-      uintptr_t name = (uintptr_t)l->e[i].name;
-      if (name < start || name >= end) break;
-      size_t need = (size_t)l->e[i].namelen + 1;
-      memmove(block->data + write, l->e[i].name, need);
-      l->e[i].name = block->data + write;
-      write += need;
-      i++;
-    }
-
-    block->used = write;
-    if (write == 0) {
-      *link = block->next;
-      free(block);
+    struct name_block *current = *link;
+    if (current->used == 0) {
+      *link = current->next;
+      free(current);
       continue;
     }
-    used += write;
-    tail = block;
-    link = &block->next;
+    capacity += current->cap;
+    tail = current;
+    link = &current->next;
   }
   l->names_tail = tail;
   l->names_used = used;
+  l->names_capacity = capacity;
   return 0;
 }
 

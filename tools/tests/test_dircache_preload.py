@@ -1069,7 +1069,18 @@ int main(void) {
   assert(named(clustered, "zzzzzzz", nl, h) == 0);
   destroy(clustered);
 
-  /* Reclaim stale arena storage after many removals without invalidating live names. */
+  /* The first block must grow to fit a name larger than its default capacity. */
+  struct listing *long_first = calloc(1, sizeof(*long_first));
+  assert(long_first != NULL);
+  char long_name[1024];
+  memset(long_name, 'x', sizeof(long_name) - 1);
+  long_name[sizeof(long_name) - 1] = '\\0';
+  assert(push(long_first, 1, DT_REG, long_name) == 0);
+  assert(long_first->names->cap >= sizeof(long_name));
+  assert(strcmp(long_first->e[0].name, long_name) == 0);
+  destroy(long_first);
+
+  /* Repack surviving names across blocks and reclaim their unused capacity. */
   struct listing *arena = calloc(1, sizeof(*arena));
   assert(arena != NULL);
   for (int i = 0; i < 400; i++) {
@@ -1077,14 +1088,22 @@ int main(void) {
     snprintf(name, sizeof(name), "arena_name_with_padding_%04d.bin", i);
     assert(push(arena, (ino_t)(30000 + i), DT_REG, name) == 0);
   }
-  for (int i = 0; i < 300; i++) arena->name_bytes -= (size_t)arena->e[i].namelen + 1;
-  memmove(arena->e, arena->e + 300, (arena->n - 300) * sizeof(arena->e[0]));
-  arena->n -= 300;
+  size_t kept = 0;
+  for (size_t i = 0; i < arena->n; i++) {
+    if ((i + 1) % 100 == 0) {
+      arena->e[kept++] = arena->e[i];
+    } else {
+      arena->name_bytes -= (size_t)arena->e[i].namelen + 1;
+    }
+  }
+  arena->n = kept;
   assert(compact_names(arena) == 0);
-  assert(arena->names_used <= arena->name_bytes * 2 + NAME_BLOCK_SIZE);
+  assert(arena->names_capacity <= arena->name_bytes * 2 + NAME_BLOCK_SIZE);
+  assert(arena->names_used == arena->name_bytes);
+  assert(arena->names && arena->names->next == NULL);
   for (size_t i = 0; i < arena->n; i++) {
     char expected[48];
-    snprintf(expected, sizeof(expected), "arena_name_with_padding_%04zu.bin", i + 300);
+    snprintf(expected, sizeof(expected), "arena_name_with_padding_%04zu.bin", (i + 1) * 100 - 1);
     assert(strcmp(arena->e[i].name, expected) == 0);
   }
   destroy(arena);
