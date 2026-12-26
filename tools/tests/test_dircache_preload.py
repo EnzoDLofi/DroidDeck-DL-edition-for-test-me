@@ -1074,7 +1074,7 @@ int main(void) {
   assert(long_first != NULL);
   char long_name[1024];
   memset(long_name, 'x', sizeof(long_name) - 1);
-  long_name[sizeof(long_name) - 1] = '\\0';
+  long_name[sizeof(long_name) - 1] = '\0';
   assert(push(long_first, 1, DT_REG, long_name) == 0);
   assert(long_first->names->cap >= sizeof(long_name));
   assert(strcmp(long_first->e[0].name, long_name) == 0);
