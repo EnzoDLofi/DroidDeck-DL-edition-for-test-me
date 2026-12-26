@@ -24,6 +24,7 @@
 #define MAX_HANDLES 64
 #define MAX_UP 32
 #define MAX_ALIASES 4
+#define NAME_FIRST_BLOCK_SIZE 512
 #define NAME_BLOCK_SIZE 4096
 #define FUSE_MAGIC 0x65735546
 #define WATCHED (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF | IN_ATTRIB | IN_ONLYDIR)
@@ -398,7 +399,7 @@ static char *store_name(struct listing *l, const char *name, size_t namelen) {
   size_t need = namelen + 1;
   struct name_block *block = l->names_tail;
   if (block == NULL || block->cap - block->used < need) {
-    size_t cap = need > NAME_BLOCK_SIZE ? need : NAME_BLOCK_SIZE;
+    size_t cap = need > NAME_BLOCK_SIZE ? need : (l->names == NULL ? NAME_FIRST_BLOCK_SIZE : NAME_BLOCK_SIZE);
     if (cap > SIZE_MAX - sizeof(*block)) return NULL;
     block = malloc(sizeof(*block) + cap);
     if (block == NULL) return NULL;
