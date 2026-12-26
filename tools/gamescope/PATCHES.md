@@ -698,19 +698,20 @@ appeared down and to the right of where the click landed. The hotspot is now app
 
 This patch changes the fractional calculation in upstream
 `src/steamcompmgr.cpp` (`MouseCursor::GetDesiredSize`): upstream floors
-`g_nOutputHeight / g_nCursorScaleHeight` before multiplying by the base cursor size. The patch
-floors after multiplication instead. Keep the threshold passed by `--cursor-scale-height` fixed
-at launch; recalculating it on each output resize would keep the cursor's pixel size constant
-instead of preserving its size relative to the output.
+`g_nOutputHeight / g_nCursorScaleHeight` before multiplying by the base cursor size. Keep the
+threshold passed by `--cursor-scale-height` fixed at launch; recalculating it on each output resize
+would keep the cursor's pixel size constant instead of preserving its size relative to the output.
 
 At a 1080-pixel output height, the 150% option passes a threshold of 720. Upstream's
-`36 * floor(1080 / 720)` yields 36 px, the same as 100%; this patch uses
-`floor(36 * 1080 / 720)`, which yields 54 px. The cursor therefore scales with the current
-output height while retaining the selected ratio across resizes.
+`36 * floor(1080 / 720)` yields 36 px, the same as 100%; this patch floors after multiplication,
+so `floor(36 * 1080 / 720)` yields 54 px. The cursor therefore scales with the current output
+height while retaining the selected ratio across resizes.
 
-The patch does not change `MouseCursor::paint`'s lower bound on cursor texture scaling.
-
-
+The companion removal of `std::max(cursor_scale, 1.0f)` in
+`MouseCursor::paint` affects every `--cursor-scale-height` user, not just DroidDeck: it allows
+a cursor texture larger than the requested size (for example, `XCURSOR_SIZE=256`) to be scaled
+down to Gamescope's computed desired size. Without that removal, the lower bound of 1.0 prevents
+the source texture from shrinking.
 ## 0161 rendervulkan: a composited picture is encoded with colour management off
 
 Compositing first turns every layer into linear light. The colour lookup tables put a layer back into the output's
