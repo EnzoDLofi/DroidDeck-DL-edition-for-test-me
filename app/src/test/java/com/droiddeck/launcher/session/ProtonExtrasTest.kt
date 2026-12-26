@@ -451,11 +451,8 @@ class ProtonExtrasTest {
         val newest = "DroidDeck-Proton 11-11.5"
         listOf(old, newest).forEach { installTool(tools, it) }
         recordInstalls(old, newest)
-        val updates = File(context.filesDir, "components/updates.json").apply {
-            parentFile?.mkdirs()
-            writeText(JSONObject().toString())
-        }
-        val blocker = File(updates.path + ".new/held").apply { assertTrue(mkdirs()) }
+        val state = File(context.filesDir, "components/state.json")
+        val blocker = File(state.path + ".tmp/held").apply { assertTrue(mkdirs()) }
         try {
             ProtonExtras.tidy(context)
         } finally {
