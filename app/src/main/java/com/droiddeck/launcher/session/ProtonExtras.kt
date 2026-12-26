@@ -195,12 +195,11 @@ object ProtonExtras {
             } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
                 java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             }
-        } catch (t: Throwable) {
+        } catch (e: Exception) {
             temp.delete()
-            throw t
+            Log.w(TAG, "could not persist asset cache", e)
         }
     }
-
     private fun assetFromCache(saved: JSONObject, latest: String?): Asset? {
         val tag = saved.optString("tag")
         if (tag.isEmpty() || latest != null && compareVersions(tag, latest) < 0) return null
