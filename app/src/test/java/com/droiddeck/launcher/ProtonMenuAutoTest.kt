@@ -11,6 +11,7 @@ import com.droiddeck.launcher.runtime.NativeGuest
 import com.droiddeck.launcher.session.ExperimentalProtons
 import com.droiddeck.launcher.session.Onboarding
 import com.droiddeck.launcher.session.ProtonExtras
+import com.droiddeck.launcher.session.SessionPrefs
 import com.droiddeck.launcher.session.SessionSnapshots
 import com.droiddeck.launcher.session.SessionState
 import com.droiddeck.launcher.session.SessionPhase
@@ -70,6 +71,7 @@ class ProtonMenuAutoTest {
         menu.protonStage = null
         menu.protonPercent = -1
         menu.experimentalRefresh = { emptyList() }
+        menu.experimentalReleases = emptyList()
         menu.installer = { tool, _, progress ->
             progress("Installing ${tool.name}", 50)
             install("${tool.prefix}-11-12")
@@ -95,6 +97,50 @@ class ProtonMenuAutoTest {
         LaunchOrigin.flooding = null
     }
 
+    private val own get() = ProtonExtras.tools.first { it.id == ProtonExtras.OWN }
+
+    @Test
+    fun switchedOffNothingUpdatesByItselfButInstallingByHandStillWorks() {
+        assertTrue(SessionPrefs.protonAutoUpdates(activity))
+        install("${own.prefix}-11-11")
+        val installs = java.util.concurrent.LinkedBlockingQueue<String>()
+        menu.installer = { tool, _, _ -> installs.add(tool.id); null }
+        SessionPrefs.setProtonAutoUpdates(activity, false)
+        menu.ensureAutoUpdates()
+        assertNull(menu.protonBusyId)
+        menu.installProton(own.id)
+        waitUntil { menu.protonBusyId == null }
+        assertEquals(listOf(own.id), installs.toList())
+    }
+
+    @Test
+    fun switchedOffTheFirstProtonIsStillInstalled() {
+        SessionPrefs.setProtonAutoUpdates(activity, false)
+        menu.ensureAutoUpdates()
+        waitUntil { menu.protonBusyId == null && ProtonExtras.ownProtonInstalled(activity) }
+    }
+
+    @Test
+    fun aStoppedUpdateStaysStoppedUntilItIsStartedByHand() {
+        install("${own.prefix}-11-11")
+        val runs = AtomicInteger()
+        menu.installer = { _, cancelled, _ ->
+            if (runs.incrementAndGet() == 1) {
+                while (!cancelled.asBoolean) Thread.sleep(10)
+                activity.getString(R.string.pextra_interrupted)
+            } else null
+        }
+        menu.ensureAutoUpdates()
+        waitUntil { runs.get() == 1 }
+        menu.stopProton(own.id)
+        waitUntil { menu.protonBusyId == null }
+        assertNull(menu.protonProblem)
+        menu.ensureAutoUpdates(System.currentTimeMillis() + 24 * 60 * 60 * 1000)
+        assertNull(menu.protonBusyId)
+        menu.installProton(own.id)
+        waitUntil { menu.protonBusyId == null && runs.get() == 2 }
+    }
+
     private fun install(name: String): File = File(root, "root/.local/share/Steam/compatibilitytools.d/$name").apply {
         mkdirs()
         File(this, "toolmanifest.vdf").writeText("\"manifest\" { \"commandline\" \"/proton %verb%\" }")
@@ -114,6 +160,61 @@ class ProtonMenuAutoTest {
             refreshes.incrementAndGet()
             listOf(prerelease(tag))
         }
+    }
+
+    @Test
+    fun aRefreshTheUserAskedForSkipsTheHourlyWait() {
+        idle = false
+        val asked = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+        menu.latestCheck = { force -> asked.add(force); false }
+        menu.experimentalRefresh = { listOf(prerelease("found")) }
+        menu.checkUpdates(force = true)
+        waitUntil { menu.experimentalReleases.map { it.tag } == listOf("found") }
+        assertEquals(listOf(true), asked.toList())
+    }
+
+    @Test
+    fun aRefreshPressedDuringACheckRunsAfterIt() {
+        idle = false
+        val asked = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        menu.latestCheck = { force -> asked.add(force); false }
+        menu.experimentalRefresh = {
+            started.countDown()
+            gate.await(5, TimeUnit.SECONDS)
+            listOf(prerelease("check-${asked.size}"))
+        }
+        menu.checkUpdates()
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        menu.checkUpdates(force = true)
+        menu.checkUpdates(force = true)
+        gate.countDown()
+        waitUntil { menu.experimentalReleases.map { it.tag } == listOf("check-2") }
+        assertEquals(listOf(false, true), asked.toList())
+    }
+
+    @Test
+    fun aRefreshPressedInARecreatedMenuIsFinishedByThatMenu() {
+        idle = false
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        val asked = java.util.concurrent.LinkedBlockingQueue<String>()
+        menu.latestCheck = { force -> asked.add("old $force"); false }
+        menu.experimentalRefresh = {
+            started.countDown()
+            gate.await(5, TimeUnit.SECONDS)
+            emptyList()
+        }
+        menu.checkUpdates()
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        val recreated = ProtonMenu(Robolectric.buildActivity(Activity::class.java).setup().get(), Handler(Looper.getMainLooper())) { false }
+        recreated.latestCheck = { force -> asked.add("new $force"); false }
+        recreated.experimentalRefresh = { listOf(prerelease("found")) }
+        recreated.checkUpdates(force = true)
+        gate.countDown()
+        waitUntil { recreated.experimentalReleases.map { it.tag } == listOf("found") }
+        assertEquals(listOf("old false", "new true"), asked.toList())
     }
 
     @Test
@@ -138,6 +239,116 @@ class ProtonMenuAutoTest {
         recreated.checkUpdates()
         waitUntil { recreated.experimentalReleases.map { it.tag } == listOf("second") }
         assertEquals(1, refreshes.get())
+    }
+
+    @Test
+    fun theOpenScreenInstallsAnUpdateFoundByAClosedOne() {
+        val tool = ProtonExtras.tools.first { it.id == ProtonExtras.OWN }
+        install("${tool.prefix}-11-12")
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val closed = ProtonMenu(controller.get(), Handler(Looper.getMainLooper())) { idle }
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        closed.latestCheck = {
+            started.countDown()
+            gate.await(5, TimeUnit.SECONDS)
+            val latest = File(activity.filesDir, "proton-latest.json")
+            latest.writeText(JSONObject(latest.readText()).put(tool.id, JSONObject().put("tag", "${tool.prefix}-11-13").put("at", System.currentTimeMillis())).toString())
+            true
+        }
+        closed.experimentalRefresh = { emptyList() }
+        val installs = java.util.concurrent.LinkedBlockingQueue<String>()
+        closed.installer = { _, _, _ -> installs.add("closed"); null }
+        menu.installer = { it, _, _ -> installs.add("open ${it.id}"); install("${it.prefix}-11-13"); null }
+        closed.checkUpdates(force = true)
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        controller.pause().stop().destroy()
+        menu.checkUpdates()
+        gate.countDown()
+        waitUntil { installs.isNotEmpty() }
+        assertEquals("open ${tool.id}", installs.first())
+    }
+
+    @Test
+    fun aClosedScreenDoesNotTakeOverARunningRefresh() {
+        idle = false
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        val asked = java.util.concurrent.LinkedBlockingQueue<String>()
+        menu.latestCheck = { force -> asked.add("open $force"); false }
+        menu.experimentalRefresh = {
+            started.countDown()
+            gate.await(5, TimeUnit.SECONDS)
+            listOf(prerelease(if (asked.size == 1) "found" else "again"))
+        }
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val closed = ProtonMenu(controller.get(), Handler(Looper.getMainLooper())) { idle }
+        closed.latestCheck = { force -> asked.add("closed $force"); false }
+        closed.experimentalRefresh = { emptyList() }
+        menu.checkUpdates()
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        controller.pause().stop().destroy()
+        closed.checkUpdates(force = true)
+        gate.countDown()
+        waitUntil { menu.experimentalReleases.map { it.tag } == listOf("found") }
+        menu.checkUpdates()
+        waitUntil { menu.experimentalReleases.map { it.tag } == listOf("again") }
+        assertEquals(listOf("open false", "open false"), asked.toList())
+    }
+
+    @Test
+    fun theOpenScreenHearsOfABuildRemovedByAClosedOne() {
+        idle = false
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        val told = java.util.concurrent.LinkedBlockingQueue<String>()
+        val retired = File(root, "root/.local/share/Steam/compatibilitytools.d/Experimental-retired").apply {
+            mkdirs()
+            File(this, ".droiddeck-experimental.json").writeText("{}")
+        }
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val closed = ProtonMenu(controller.get(), Handler(Looper.getMainLooper()), onRemoved = { told.add("closed") }) { idle }
+        closed.refreshProtons()
+        closed.latestCheck = { false }
+        closed.experimentalRefresh = {
+            started.countDown()
+            gate.await(5, TimeUnit.SECONDS)
+            retired.deleteRecursively()
+            emptyList()
+        }
+        val open = ProtonMenu(activity, Handler(Looper.getMainLooper()), onRemoved = { told.add("open") }) { idle }
+        closed.checkUpdates()
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        controller.pause().stop().destroy()
+        open.checkUpdates()
+        gate.countDown()
+        waitUntil { told.isNotEmpty() }
+        assertEquals(listOf("open"), told.toList())
+    }
+
+    @Test
+    fun aScreenOpenedDuringARefreshListsWhatChangedMeanwhile() {
+        install("DroidDeck-Proton-11-11.1")
+        idle = false
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val closed = ProtonMenu(controller.get(), Handler(Looper.getMainLooper())) { idle }
+        closed.latestCheck = { false }
+        closed.experimentalRefresh = {
+            started.countDown()
+            gate.await(5, TimeUnit.SECONDS)
+            listOf(prerelease("found"))
+        }
+        closed.checkUpdates()
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        waitUntil { menu.protonRows.any { it.update != null } }
+        controller.pause().stop().destroy()
+        install("DroidDeck-Proton-11-12")
+        menu.checkUpdates()
+        gate.countDown()
+        waitUntil { menu.experimentalReleases.map { it.tag } == listOf("found") }
+        assertTrue(menu.protonRows.none { it.update != null })
     }
 
     @Test
@@ -269,6 +480,35 @@ class ProtonMenuAutoTest {
         waitUntil { menu.protonBusyId == null }
         assertEquals("checksum mismatch", menu.protonProblem)
         assertEquals("DroidDeck-Proton-11-12", activity.getSharedPreferences("proton-auto-updates", android.content.Context.MODE_PRIVATE).getString("droiddeck.tag", null))
+    }
+
+    @Test fun anAutomaticUpdateRefusedByAnotherInstallDoesNotStopAWaitingLaunch() {
+        install("DroidDeck-Proton-11-11.1")
+        menu.installer = { tool, _, _ ->
+            attempts.add(tool.id)
+            activity.getString(R.string.pextra_busy)
+        }
+        menu.ensureAutoUpdates()
+        waitUntil { menu.protonBusyId == null && attempts.isNotEmpty() }
+        assertNull(menu.protonProblem)
+        menu.ensureAutoUpdates()
+        assertEquals(listOf("droiddeck"), attempts.toList())
+        menu.installProton("droiddeck")
+        waitUntil { menu.protonBusyId == null && attempts.size == 2 }
+        assertEquals(activity.getString(R.string.pextra_busy), menu.protonProblem)
+    }
+
+    @Test fun anUpdateInstalledDuringASessionLeavesTheListWithoutARequest() {
+        install("DroidDeck-Proton-11-11.1")
+        idle = false
+        menu.latestCheck = { false }
+        menu.refreshProtons()
+        assertTrue(menu.protonRows.any { it.update != null })
+        install("DroidDeck-Proton-11-12")
+        menu.experimentalRefresh = { listOf(prerelease("checked")) }
+        menu.checkUpdates()
+        waitUntil { menu.protonRows.none { it.update != null } }
+        waitUntil { menu.experimentalReleases.map { it.tag } == listOf("checked") }
     }
 
     @Test fun aRecreatedLauncherCanStillCancelTheAutomaticUpdate() {
@@ -436,6 +676,71 @@ class ProtonMenuAutoTest {
         next.ensureAutoUpdates()
         assertNull(next.protonBusyId)
         assertEquals(listOf("droiddeck"), attempts)
+    }
+
+    private fun leaveUnfinished(times: Int) = activity.getSharedPreferences("proton-auto-updates", Activity.MODE_PRIVATE).edit()
+        .putString("droiddeck.tag", "DroidDeck-Proton-11-12").putLong("droiddeck.at", System.currentTimeMillis())
+        .putInt("droiddeck.unfinished", times).commit()
+
+    @Test fun anUpdateCutShortByAnAppRestartStartsAgainAtOnce() {
+        val older = install("DroidDeck-Proton-11-11.1")
+        leaveUnfinished(1)
+        menu.ensureAutoUpdates()
+        waitUntil { menu.protonBusyId == null && !older.exists() }
+        assertFalse(activity.getSharedPreferences("proton-auto-updates", Activity.MODE_PRIVATE).contains("droiddeck.unfinished"))
+    }
+
+    @Test fun aRefusedStartIsNotCountedAsAnUnfinishedUpdate() {
+        install("DroidDeck-Proton-11-11.1")
+        var accepted = 0
+        ReflectionHelpers.setStaticField(ProtonExtras::class.java, "installInProgress", true)
+        try {
+            menu.installProton("droiddeck", automatic = true) { accepted++ }
+            menu.ensureAutoUpdates()
+        } finally {
+            ReflectionHelpers.setStaticField(ProtonExtras::class.java, "installInProgress", false)
+        }
+        assertEquals(0, accepted)
+        assertFalse(activity.getSharedPreferences("proton-auto-updates", Activity.MODE_PRIVATE).contains("droiddeck.unfinished"))
+    }
+
+    @Test fun aFirstInstallRefusedByAnotherOneWaitsInSetupInsteadOfFailing() {
+        Onboarding.recheck(activity)
+        Onboarding.fail(Onboarding.Step.PROTON, "earlier")
+        menu.installer = { _, _, _ -> activity.getString(R.string.pextra_busy) }
+        menu.installProton("droiddeck", automatic = true)
+        waitUntil { menu.protonBusyId == null }
+        assertFalse(Onboarding.Step.PROTON in Onboarding.failed.value)
+        val row = Onboarding.rows(Onboarding.active.value, Onboarding.failed.value, Onboarding.facts.value).first { it.step == Onboarding.Step.PROTON }
+        assertEquals(Onboarding.State.WAITING, row.state)
+        menu.installer = { _, _, _ -> "checksum mismatch" }
+        menu.installProton("droiddeck", automatic = true)
+        waitUntil { menu.protonBusyId == null }
+        assertEquals("checksum mismatch", Onboarding.failed.value[Onboarding.Step.PROTON])
+    }
+
+    @Test fun anUpdateThatKeepsBeingCutShortWaitsBeforeTheNextTry() {
+        install("DroidDeck-Proton-11-11.1")
+        menu.installer = { tool, _, _ -> attempts.add(tool.id); "failed" }
+        leaveUnfinished(3)
+        menu.ensureAutoUpdates()
+        assertNull(menu.protonBusyId)
+        assertTrue(attempts.isEmpty())
+        menu.ensureAutoUpdates(System.currentTimeMillis() + 16 * 60 * 1000)
+        waitUntil { menu.protonBusyId == null }
+        assertEquals(listOf("droiddeck"), attempts)
+    }
+
+    @Test fun aKnownUpdateIsListedWithoutAskingAgainAndGoesOnceInstalled() {
+        install("DroidDeck-Proton-11-11.1")
+        idle = false
+        menu.protonRows = emptyList()
+        menu.latestCheck = { false }
+        menu.checkUpdates()
+        waitUntil { menu.protonRows.any { it.id == "droiddeck" && it.update == "DroidDeck-Proton-11-12" } }
+        idle = true
+        menu.ensureAutoUpdates()
+        waitUntil { menu.protonBusyId == null && menu.protonRows.none { it.update != null } }
     }
 
     @Test fun automaticUpdatesWaitForEveryNonEndedSessionPhaseEvenWhenRunningIsFalse() {

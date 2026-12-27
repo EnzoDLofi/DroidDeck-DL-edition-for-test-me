@@ -10,6 +10,7 @@ import com.droiddeck.launcher.core.FileUtils
 import com.droiddeck.launcher.runtime.LinuxRuntime
 import com.droiddeck.launcher.runtime.NativeGuest
 import com.droiddeck.launcher.storage.SteamStorage
+import com.droiddeck.launcher.storage.StorageScan
 import com.droiddeck.launcher.stores.steam.SteamClient
 import java.io.File
 import java.util.Locale
@@ -19,7 +20,7 @@ import org.json.JSONObject
 object ProtonExtras {
     private const val TAG = "ProtonExtras"
     internal const val REMOVED = ".droiddeck-proton-gone"
-    private const val NEED_BYTES = 4L * 1024 * 1024 * 1024
+    internal const val NEED_BYTES = 4L * 1024 * 1024 * 1024
     private const val RELEASE_PAGE_SIZE = 15
     private const val RELEASES = "https://api.github.com/repos/%s/releases?per_page=$RELEASE_PAGE_SIZE&page=%d"
     private const val RELEASE_PAGES = 5
@@ -51,6 +52,8 @@ object ProtonExtras {
     const val OWN = "droiddeck"
     const val BIONIC = "bionic"
     const val ANTICHEAT = "anticheat"
+    private const val GUEST_BUSY = 4
+    internal const val DOWNLOAD_RESERVE = 512L * 1024 * 1024
 
     val tools = listOf(
         Tool("ge", "GE-Proton", "GE-Proton", "GloriousEggroll/proton-ge-custom", Regex("aarch64\\.tar\\.(gz|xz)$")),
@@ -207,7 +210,7 @@ object ProtonExtras {
             saved.optLong("size"), saved.optString("sha256").takeIf { it.isNotEmpty() }, saved.optString("releaseName", tag))
     }
 
-    internal fun newestAsset(context: Context, tool: Tool, fetch: () -> JSONArray?): Asset? {
+    internal fun newestAsset(context: Context, tool: Tool, fetch: () -> JSONArray? = { releases(tool) }): Asset? {
         // Fetch outside the cache lock so network latency does not block other cache users.
         val releases = fetch()
         if (releases != null) {
@@ -240,6 +243,13 @@ object ProtonExtras {
         }
     }
 
+    internal fun noBuild(context: Context, tool: Tool, answered: Boolean, failure: String?): String = when {
+        answered -> context.getString(R.string.pextra_no_release, tool.name, tool.arch)
+        failure != null && RATE_LIMITED.containsMatchIn(failure) -> context.getString(R.string.turnip_rate_limited)
+        else -> context.getString(R.string.user_apps_github_unreachable, tool.name)
+    }
+
+    private val RATE_LIMITED = Regex("HTTP (403|429)\\b")
     internal fun partlyDownloaded(context: Context, tool: Tool, tag: String): Boolean {
         val asset = newestAsset(context, tool) { null } ?: return false
         if (asset.tag != tag) return false
@@ -270,6 +280,8 @@ object ProtonExtras {
         cleanRemoved(toolsDir(context))
         forgetDeleted(context)
         keepBionicCurrent(context)
+        // Without any Proton the check still runs, or the first install would have nothing to fetch.
+        if (!force && !SessionPrefs.protonAutoUpdates(context) && ownProtonInstalled(context)) return false
         val file = latestFile(context)
         val seen: Map<String, String>
         val due: List<Tool>
@@ -567,8 +579,18 @@ object ProtonExtras {
         }
     }
 
+    internal fun roomFor(context: Context, download: Long): Boolean {
+        val free = StatFs(LinuxRuntime.rootDir(context).path).availableBytes
+        val unpack = NEED_BYTES + download
+        return free >= unpack || free >= download + DOWNLOAD_RESERVE &&
+            free + StorageScan.measure(File(toolsDir(context), ".droiddeck-download/unpacked")) >= unpack
+    }
+
     private fun prefetchNow(context: Context, tool: Tool, onProgress: (String, Int) -> Unit): String? {
-        val asset = newestAsset(context, tool) { releases(tool) } ?: return context.getString(R.string.pextra_no_release, tool.name, tool.arch)
+        archiveRejected = false
+        var answered = false
+        val asset = newestAsset(context, tool) { releases(tool).also { answered = it != null } }
+            ?: return noBuild(context, tool, answered, Downloader.lastFailure())
         val downloads = File(context.filesDir, "proton-downloads").apply { mkdirs() }
         val archive = File(downloads, "${tool.id}-${asset.name}")
         if (asset.size > 0 && archive.length() > asset.size) archive.delete()
@@ -583,14 +605,16 @@ object ProtonExtras {
 
     private fun installNow(context: Context, tool: Tool, cancelled: java.util.function.BooleanSupplier?,
                            startingSession: Boolean, onProgress: (String, Int) -> Unit): String? {
+        archiveRejected = false
         if (SessionState.running) return context.getString(R.string.pextra_stop_session)
         if (!LinuxRuntime.isInstalled(context)) return context.getString(R.string.user_apps_runtime_required)
         cleanRemoved(toolsDir(context), cancelled)
         if (cancelled?.asBoolean == true) return context.getString(R.string.pextra_interrupted)
 
-        val asset = newestAsset(context, tool) { releases(tool, cancelled) }
+        var answered = false
+        val asset = newestAsset(context, tool) { releases(tool, cancelled).also { answered = it != null } }
         if (cancelled?.asBoolean == true) return context.getString(R.string.pextra_interrupted)
-        if (asset == null) return context.getString(R.string.pextra_no_release, tool.name, tool.arch)
+        if (asset == null) return noBuild(context, tool, answered, Downloader.lastFailure())
         if (installedAlready(context, tool, asset.tag)) {
             settleLatest(context, tool, asset.tag)
             return null
@@ -600,7 +624,7 @@ object ProtonExtras {
         if (asset.size > 0 && archive.length() > asset.size) archive.delete()
         removeSuperseded(downloads, tool, archive)
         val missing = (asset.size - Downloader.completedBytes(archive, asset.sha256)).coerceAtLeast(0L)
-        if (StatFs(LinuxRuntime.rootDir(context).path).availableBytes < NEED_BYTES + missing) {
+        if (!roomFor(context, missing)) {
             return context.getString(R.string.pextra_no_space, tool.name)
         }
 
@@ -662,7 +686,8 @@ object ProtonExtras {
                 }
             }
             val status = child.waitFor()
-            if (status != 0) context.getString(R.string.pextra_install_failed, tool.name, status)
+            if (status == GUEST_BUSY) context.getString(R.string.pextra_busy)
+            else if (status != 0) context.getString(R.string.pextra_install_failed, tool.name, status)
             else {
                 archive.delete()
                 unqueue(context, tool)

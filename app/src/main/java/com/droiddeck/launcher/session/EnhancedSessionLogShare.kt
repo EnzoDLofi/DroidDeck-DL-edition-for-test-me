@@ -90,6 +90,7 @@ internal object EnhancedSessionLogShare {
         val sourceBytes: Long = 0,
         val capturedBytes: Long = 0,
         val reason: String? = null,
+        val modifiedAtMillis: Long = 0,
     )
 
     private data class Snapshot(val file: File, val sourceBytes: Long, val truncated: Boolean)
@@ -332,6 +333,7 @@ internal object EnhancedSessionLogShare {
             return Record(candidate.entry, candidate.origin, "omitted", reason = "bundle-byte-limit")
         }
         if (!stage.isDirectory || !stage.canWrite()) throw StageUnavailableException(IOException("staging path is not writable"))
+        val modifiedAtMillis = candidate.file.lastModified()
         val snapshot = try {
             snapshot(candidate, stage, minOf(limits.maxBytesPerFile, budget.remaining))
         } catch (error: StageUnavailableException) {
@@ -365,6 +367,7 @@ internal object EnhancedSessionLogShare {
                 snapshot.sourceBytes,
                 snapshot.file.length(),
                 if (snapshot.truncated) "per-file-or-bundle-byte-limit" else null,
+                modifiedAtMillis,
             )
         } finally {
             snapshot.file.delete()
@@ -493,10 +496,8 @@ internal object EnhancedSessionLogShare {
             for (part in parts.dropLast(1)) {
                 opened += openDirectoryDescriptor(procChild(opened.last(), part)) ?: return null
             }
-            val leafFd = openDescriptor(procChild(opened.last(), parts.last())) ?: return null
+            val leafFd = openLinkedFile(procChild(opened.last(), parts.last())) ?: return null
             try {
-                val stat = Os.fstat(leafFd)
-                if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1L) return null
                 // Android's FileInputStream(FileDescriptor) is deliberately not the descriptor owner.
                 FileInputStream(leafFd).use { stream ->
                     invokingBlock = true
@@ -520,6 +521,17 @@ internal object EnhancedSessionLogShare {
             0,
         )
     }.getOrNull()
+
+    private fun openLinkedFile(path: String): java.io.FileDescriptor? {
+        repeat(3) {
+            val fd = openDescriptor(path) ?: return null
+            val stat = runCatching { Os.fstat(fd) }.getOrNull()
+            if (stat != null && OsConstants.S_ISREG(stat.st_mode) && stat.st_nlink == 1L) return fd
+            runCatching { Os.close(fd) }
+            if (stat?.st_nlink != 0L) return null
+        }
+        return null
+    }
 
     private fun openDirectoryDescriptor(path: String): ParcelFileDescriptor? {
         val fd = openDescriptor(path) ?: return null
@@ -628,6 +640,8 @@ internal object EnhancedSessionLogShare {
                 put("sourceBytes", record.sourceBytes)
                 put("capturedBytes", record.capturedBytes)
                 record.reason?.let { put("reason", it) }
+                // Files from outside the session's folder may be from an earlier or a later session.
+                if (record.modifiedAtMillis > 0) put("modifiedAtMillis", record.modifiedAtMillis)
             })
         }
         if (records.size > MAX_MANIFEST_RECORDS) {
@@ -718,6 +732,8 @@ internal object EnhancedSessionLogShare {
             scan.files.filter { recent(it) }.sortedByDescending { it.lastModified() }.take(remaining(maxFiles, out.size))
                 .forEach { add(it, root, "$name/${it.name}", name) }
         }
+        UpscaleNpuCache.statusFile(context).takeIf { lstat(it.toPath()) { partial = true }?.isRegularFile == true }
+            ?.let { add(it, it.parentFile!!, "${SessionPaths.TOOLS_DIR}/${it.name}", SessionPaths.TOOLS_DIR) }
         if (legacy) {
             val scan = legacyBattleNet(context)
             truncated = truncated || scan.truncated
@@ -734,12 +750,23 @@ internal object EnhancedSessionLogShare {
         sessionScan.files.forEach { file ->
             val relative = file.toPath().toAbsolutePath().normalize()
                 .let { folder.toPath().toAbsolutePath().normalize().relativize(it).joinToString("/") }
-            if (relative == EnhancedDiagnostics.MANIFEST_FILE) return@forEach
+            if (relative == EnhancedDiagnostics.MANIFEST_FILE || relative == SessionArtifacts.RECOVERY_COPIED) return@forEach
             add(file, folder, "${folder.name}/$relative", "session")
         }
         val antiCheat = prefixRoots(context, EAC_LOG_DIR)
         partial = partial || antiCheat.partial
         antiCheat.roots.forEach { (appId, root) -> addRecentLogs(root, "anticheat/$appId", "anticheat") }
+        val prefixes = prefixRoots(context, "")
+        partial = partial || prefixes.partial
+        prefixes.roots.forEach { (appId, prefix) ->
+            val homes = childDirectories(prefix, MACHLATOR_DIR)
+            partial = partial || homes.partial
+            truncated = truncated || homes.truncated
+            homes.files.map { File(it, MACHLATOR_RUN_LOG) }
+                .filter { lstat(it.toPath()) { partial = true }?.isRegularFile == true && recent(it) }
+                .maxByOrNull { it.lastModified() }
+                ?.let { add(it, it.parentFile!!, "machlator/$appId/${it.name}", "machlator") }
+        }
         val unity = prefixRoots(context, LOCAL_LOW_DIR)
         partial = partial || unity.partial
         unity.roots.forEach { (appId, root) ->
@@ -1008,7 +1035,7 @@ internal object EnhancedSessionLogShare {
 
     private fun category(entry: String): Category {
         val value = entry.lowercase(Locale.US)
-        if (value.startsWith("battlenet/") || value.startsWith("anticheat/") || value.startsWith("unity/") || value.startsWith("stores/") || value.startsWith("tools/") || value.startsWith("rpcs3/") ||
+        if (value.startsWith("battlenet/") || value.startsWith("anticheat/") || value.startsWith("machlator/") || value.startsWith("unity/") || value.startsWith("stores/") || value.startsWith("tools/") || value.startsWith("rpcs3/") ||
             value.contains("droiddeck-esync/") || GAME_LOG.matches(value.substringAfterLast('/')) ||
             listOf("proton", "wine", "dxvk", "vkd3d", "battle.net", "game-debug", "bionic").any(value::contains)) return Category.GAMES
         if (listOf("wayland", "gamescope", "xwayland", "vulkan", "gpu", "mesa", "egl", "glx", "drm", "compositor", "frame-trace").any(value::contains)) return Category.GRAPHICS
@@ -1025,7 +1052,7 @@ internal object EnhancedSessionLogShare {
         "droiddeck-bionic.log",
         "console_log.txt", "webhelper_js.txt", "controller_support.txt", "systemperfmanager.txt",
         "droiddeck-steamvr-launch.log", "droiddeck-vrstartup.log",
-        "rpcs3", "RPCS3.log", "upscaler.log", "unity", "Player.log", "Player-prev.log",
+        "rpcs3", "RPCS3.log", "upscaler.log", "unity", "Player.log", "Player-prev.log", "machlator", "last-run.txt", "npu-prep-status",
     )
     private val KNOWN_COMPONENT_PATTERNS = listOf(
         Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2,}-[a-z0-9-]{1,24}"),
@@ -1048,8 +1075,11 @@ internal object EnhancedSessionLogShare {
     private const val STORE_LOG_SCAN = 512
     private const val EAC_LOG_DIR = "pfx/drive_c/users/steamuser/AppData/Roaming/EasyAntiCheat"
     private const val LOCAL_LOW_DIR = "pfx/drive_c/users/steamuser/AppData/LocalLow"
+    // steam-compatibility's macOS tool sends the output of a game's last start here. Some games have one such folder per account.
+    private const val MACHLATOR_DIR = "machlator"
+    private const val MACHLATOR_RUN_LOG = "logs/last-run.txt"
     private val UNITY_PLAYER_LOGS = listOf("Player.log", "Player-prev.log")
-    private val PREFIX_LOG_FOLDERS = setOf("anticheat", "unity")
+    private val PREFIX_LOG_FOLDERS = setOf("anticheat", "machlator", "unity")
     private const val COPY_BUFFER_BYTES = 64 * 1024
     private const val TRACE_SCAN_BYTES = 16L * 1024 * 1024
     private const val LEGACY_LOG_MAX_BYTES = 8L * 1024 * 1024

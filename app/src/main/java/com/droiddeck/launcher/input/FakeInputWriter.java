@@ -57,8 +57,8 @@ public class FakeInputWriter {
     private static final int EVENT_SIZE = 24;
     static final int MAX_EVENTS_PER_UPDATE = 32;
     private static final int BUFFER_SIZE = EVENT_SIZE * MAX_EVENTS_PER_UPDATE;
-    private static final int MAX_FAKE_INPUT_SLOTS = 5;
     public static final int MOUSE_SLOT = 4;
+    private static final int MAX_FAKE_INPUT_SLOTS = PadBridge.SLOTS + 1;
 
     private static final int RING_CAPACITY_EVENTS = 4096;
     private static final int RING_HEADER_SIZE = 64;
@@ -166,6 +166,7 @@ public class FakeInputWriter {
 
     private final boolean[] prevButtonStates = new boolean[12];
     private boolean prevQam;
+    private boolean steamButtonDown;
     private int prevThumbLX, prevThumbLY, prevThumbRX, prevThumbRY;
     private int prevTriggerL, prevTriggerR;
     private int prevHatX, prevHatY;
@@ -196,12 +197,9 @@ public class FakeInputWriter {
     }
 
 
-    public static void prepareRingSlots(File fakeInputDir, int slotCount) {
-        int boundedSlotCount = Math.max(0, Math.min(slotCount, MAX_FAKE_INPUT_SLOTS));
+    public static void prepareRingSlots(File fakeInputDir) {
         synchronized (RING_LOCK) {
-            for (int slot = 0; slot < boundedSlotCount; slot++) {
-                ensureRingSlotLocked(slot, fakeInputDir);
-            }
+            prepareRingSlotsLocked(fakeInputDir, MAX_FAKE_INPUT_SLOTS);
         }
     }
 
@@ -895,6 +893,11 @@ public class FakeInputWriter {
     }
 
     public synchronized void writePad(PadState state) {
+        // Every controller ends here. On the way down, so that Steam's held web helpers are reading back before Steam
+        // asks them for the menu.
+        boolean steam = state.isDown(PadState.GUIDE) || state.isDown(PadState.QAM);
+        if (steam && !steamButtonDown) com.droiddeck.launcher.core.SteamSleep.INSTANCE.wake(0);
+        steamButtonDown = steam;
         long now = SystemClock.uptimeMillis();
         long due = axisPacing.dueAt(now, !pendingFullResend && onlyAxesMove(state));
         if (due > now) {

@@ -11,6 +11,7 @@ struct dc_chunk;
 struct dc {
   struct dc_chunk *head;
   size_t left;
+  size_t chunk_min;
   char *at;
   int failed;  // a copy did not get memory: the record is incomplete
 };
@@ -31,6 +32,18 @@ struct shim_steer {
   uint64_t loader;  // a dispatchable object's first word (the loader's dispatch pointer), kept at checkpoint
 };
 
+struct shim_library {
+  struct shim_rec *rec;
+  uint32_t index;
+  VkPipeline *at;
+};
+
+// A pipeline layout or render pass a pipeline names, and where its create info names it.
+struct shim_input {
+  struct shim_rec *rec;
+  void *at;
+};
+
 struct shim_rec {
   int cmd;
   VkResult replay_result;
@@ -48,6 +61,13 @@ struct shim_rec {
   size_t nsteer;                     // a count query): its allocations, which its replay is steered to
   struct shim_rec **modules;
   size_t nmodules;
+  struct shim_library *libraries;    // the pipeline libraries a pipeline is linked from
+  size_t nlibraries;
+  struct shim_input *inputs;         // the layouts and render passes of a pipeline
+  size_t ninputs;
+  int holds_sets;                    // a pipeline layout: its set layouts are kept until it is let go
+  uint64_t *again;                   // during a restore: destroyed pipelines a later one is linked from
+  struct shim_rec *again_next;
   size_t needed;
   int gone;
 };
@@ -55,6 +75,7 @@ struct shim_rec {
 struct shim_command {
   int cmd;
   VkResult replay_result;
+  uint64_t seq;  // the newest record when the command was: what it names was made by then
   struct shim_command *next;
 };
 
@@ -63,7 +84,52 @@ struct shim_commands {
   struct shim_command *first, *last;
 };
 
-void *shim_cmd_new(int cmd, size_t size, uint64_t owner, struct shim_commands **commands);
+struct shim_submit_cb {
+  uint64_t handle, gen;
+};
+
+struct shim_submit_snap {
+  struct shim_submit_cb inline_cbs[32];
+  struct shim_submit_cb *cbs;
+  size_t count, cap;
+};
+
+extern __thread uint64_t tls_cb_handle, tls_cb_epoch;
+extern __thread struct shim_commands *tls_cb_commands;
+extern uint64_t cb_epoch;
+extern uint64_t recs_seq;
+
+static inline struct shim_commands *shim_cb_cached(uint64_t owner) {
+  return owner == tls_cb_handle && tls_cb_epoch == __atomic_load_n(&cb_epoch, __ATOMIC_RELAXED)
+             ? tls_cb_commands
+             : NULL;
+}
+
+struct shim_commands *shim_cmd_lookup(uint64_t owner);
+
+static inline void *shim_cmd_new(int cmd, size_t size, uint64_t owner, struct shim_commands **commands) {
+  struct shim_commands *cmds = shim_cb_cached(owner);
+  if (__builtin_expect(!cmds, 0)) cmds = shim_cmd_lookup(owner);
+  *commands = cmds;
+  if (!cmds) return NULL;
+  uint64_t seq = __atomic_load_n(&recs_seq, __ATOMIC_RELAXED);
+  cmds->arena->failed = 0;
+  struct shim_command *r = (struct shim_command *)dc_alloc(cmds->arena, size);
+  if (r) *r = (struct shim_command){.cmd = cmd, .seq = seq};
+  return r;
+}
+
+void shim_cb_end(VkCommandBuffer cb);
+void shim_cb_reset(VkCommandBuffer cb);
+void shim_pool_reset(VkCommandPool pool);
+void shim_submit_begin(struct shim_submit_snap *snap, uint32_t count, const VkSubmitInfo *submits);
+void shim_submit2_begin(struct shim_submit_snap *snap, uint32_t count, const VkSubmitInfo2 *submits);
+void shim_submitted(struct shim_submit_snap *snap, uint32_t count, const VkSubmitInfo *submits, VkFence fence, VkResult res);
+void shim_submitted2(struct shim_submit_snap *snap, uint32_t count, const VkSubmitInfo2 *submits, VkFence fence, VkResult res);
+void shim_fences_reset(uint32_t count, const VkFence *fences);
+void shim_mapped(VkDeviceMemory memory, void *data, VkDeviceSize offset, VkDeviceSize size);
+void shim_unmapped(VkDeviceMemory memory);
+void shim_exported(VkDeviceMemory memory, const int *fd);
 void shim_cmd_recorded(struct shim_commands *commands, struct shim_command *r, VkResult res);
 void *shim_rec_new(int cmd, size_t size, uint64_t owner);
 void shim_enter(void);

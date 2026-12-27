@@ -28,6 +28,9 @@ object SessionPrefs {
     const val SUSPEND_MANUAL = "manual"
     const val SUSPEND_NEVER = "never"
     private const val LEGACY_SUSPEND_DOWNLOADS = "downloads"
+    private const val ADAPTIVE_DELAY = "adaptiveSuspendDelaySeconds"
+    private const val ADAPTIVE_LOW_MEMORY = "adaptiveSuspendOnLowMemory"
+    val adaptiveSuspendDelays = listOf(0, 60, 120, 300, 600)
     private const val STEAM_DOWNLOADS_IN_BACKGROUND = "steamDownloadsInBackground"
     private const val DECKY_ZIP_WARNING_SEEN = "deckyZipWarningSeen"
     private const val LOW_STORAGE_WARNING = "lowStorageWarning"
@@ -444,6 +447,12 @@ object SessionPrefs {
 
     fun setLibraryShowRatings(context: Context, show: Boolean) {
         prefs(context).edit().putBoolean("libraryShowRatings", show).apply()
+    }
+
+    fun libraryShowStoreNames(context: Context): Boolean = prefs(context).getBoolean("libraryShowStoreNames", false)
+
+    fun setLibraryShowStoreNames(context: Context, show: Boolean) {
+        prefs(context).edit().putBoolean("libraryShowStoreNames", show).apply()
     }
 
     fun libraryShowHidden(context: Context): Boolean = prefs(context).getBoolean("libraryShowHidden", false)
@@ -973,6 +982,13 @@ object SessionPrefs {
         prefs(context).getString("componentMode.$comp", ComponentUpdates.AUTO)
             ?.takeIf { it == ComponentUpdates.AUTO || it == ComponentUpdates.MANUAL } ?: ComponentUpdates.AUTO
 
+    fun protonAutoUpdates(context: Context): Boolean =
+        prefs(context).getBoolean("protonAutoUpdates", true)
+
+    fun setProtonAutoUpdates(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("protonAutoUpdates", enabled).apply()
+    }
+
     fun componentModeChosen(context: Context, comp: String): Boolean = prefs(context).contains("componentMode.$comp")
 
     @Synchronized fun setComponentMode(context: Context, comp: String, mode: String) {
@@ -1131,6 +1147,23 @@ object SessionPrefs {
 
     fun setSessionSnapshots(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("sessionSnapshots", on).apply()
+    }
+
+    private fun adaptiveDelay(seconds: Int) = seconds.takeIf { it in adaptiveSuspendDelays } ?: 0
+
+    fun adaptiveSuspendDelaySeconds(context: Context): Int =
+        adaptiveDelay(prefs(context).getInt(ADAPTIVE_DELAY, 0))
+
+    fun setAdaptiveSuspendDelaySeconds(context: Context, seconds: Int) {
+        prefs(context).edit().putInt(ADAPTIVE_DELAY, adaptiveDelay(seconds)).apply()
+        SessionService.suspendPolicyChanged(context)
+    }
+
+    fun adaptiveSuspendOnLowMemory(context: Context): Boolean = prefs(context).getBoolean(ADAPTIVE_LOW_MEMORY, true)
+
+    fun setAdaptiveSuspendOnLowMemory(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(ADAPTIVE_LOW_MEMORY, enabled).apply()
+        SessionService.suspendPolicyChanged(context)
     }
 
     fun valveProtonOnDemand(context: Context): Boolean = prefs(context).getBoolean("valveProtonOnDemand", true)
@@ -1302,6 +1335,14 @@ object SessionPrefs {
         prefs(context).edit().putBoolean("syncFallback", on).apply()
     }
 
+    fun steamSleep(context: Context): Boolean = prefs(context).getBoolean("steamSleep", true)
+
+    fun steamSleepChosen(context: Context): Boolean = prefs(context).contains("steamSleep")
+
+    fun setSteamSleep(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("steamSleep", on).apply()
+    }
+
     fun paceCores(context: Context): Boolean = prefs(context).getBoolean("paceCores", true)
 
     fun setPaceCores(context: Context, on: Boolean) {
@@ -1458,6 +1499,11 @@ object SessionPrefs {
 
     fun steamGpuDrawingShown(context: Context, systemDriverPath: Boolean = systemDriverSteamPath(context)): Boolean =
         steamGpuCompositing(context) && (!systemDriverPath || prefs(context).contains("steamGpuCompositing"))
+
+    fun steamSoftwareCompositingChosen(context: Context): Boolean =
+        softwareCompositingChosen(steamGpuCompositingAllowed(), steamGpuCompositing(context))
+
+    internal fun softwareCompositingChosen(switchShown: Boolean, gpuDrawing: Boolean): Boolean = switchShown && !gpuDrawing
 
     fun steamGpuCompositingChosen(context: Context, mode: String): Boolean =
         mode == SessionService.MODE_STEAM && steamGpuDrawingShown(context, true)
@@ -2134,7 +2180,8 @@ object SessionPrefs {
 
     fun hdrKey(mode: String): String = "hdr.$mode"
 
-    fun isSuspendKey(key: String?): Boolean = key?.startsWith("suspendPolicy.") == true || key == STEAM_DOWNLOADS_IN_BACKGROUND
+    fun isSuspendKey(key: String?): Boolean = key?.startsWith("suspendPolicy.") == true ||
+        key == STEAM_DOWNLOADS_IN_BACKGROUND || key == ADAPTIVE_DELAY || key == ADAPTIVE_LOW_MEMORY
 
     fun hdr(context: Context, mode: String): Boolean = prefs(context).getBoolean(hdrKey(mode), false)
 

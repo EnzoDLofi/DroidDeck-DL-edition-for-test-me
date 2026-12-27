@@ -32,6 +32,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -213,6 +214,7 @@ class FrontEndState(
     val storesView: String = SessionPrefs.DEFAULT_STORES_VIEW,
     val storeDownloadsActive: Int = 0,
     val updates: UpdatesState = UpdatesState(),
+    val protonUpdates: Boolean = false,
 )
 
 class FrontEndActions(
@@ -340,7 +342,7 @@ class FrontEndActions(
     val onSetPhantomProcessLimit: (Boolean, (String?) -> Unit) -> Unit,
     val onCopyPhantomCommand: (Boolean) -> Unit = {},
     val onDismissPhantomGate: () -> Unit = {},
-    val onStartWirelessAdbPairing: (Boolean) -> Unit = {},
+    val onStartWirelessAdbPairing: (Boolean?) -> Unit = {},
     val onStartPairingGuide: (Int?, Boolean) -> Boolean = { _, _ -> false },
     val onShowPhantomGate: () -> Unit = {},
     val onQueuePlaySteam: () -> Unit = {},
@@ -581,11 +583,20 @@ fun FrontEndScreen(s: FrontEndState, a: FrontEndActions, page: (@Composable () -
 
 private val SETTINGS_NAV = SettingsSection.entries.map { "settings:${it.key}" }.toSet() + "settings"
 
+/** The tab a page request starts on: focus lands on the first tab shown and opens it, which would undo the request. */
+internal fun tabForRequest(target: String): String? = when (target) {
+    "stores:downloads" -> "downloads"
+    "components" -> null
+    com.droiddeck.launcher.sync.SyncthingService.NAV -> "sync"
+    "setup:launcher", "setup:integration", in SETTINGS_NAV -> "setup"
+    else -> target
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun FrontEndScreenBody(s: FrontEndState, a: FrontEndActions, page: (@Composable () -> Unit)?, frontFocus: FrontFocus) {
     var selected by rememberSaveable {
-        mutableStateOf(if (s.shortcutPicker) "games" else if (NavTabs.place(s, "steam") == TabPlace.HIDDEN) navigationKeys(s).first { it != "components" } else "steam")
+        mutableStateOf(if (s.shortcutPicker) "games" else s.navigate?.let(::tabForRequest) ?: if (NavTabs.place(s, "steam") == TabPlace.HIDDEN) navigationKeys(s).first { it != "components" } else "steam")
     }
     LaunchedEffect(s.shortcutPicker) { if (s.shortcutPicker) selected = "games" }
     LaunchedEffect(s.navigate) {
@@ -595,7 +606,7 @@ private fun FrontEndScreenBody(s: FrontEndState, a: FrontEndActions, page: (@Com
             "components" -> a.onComponents(true)
             // A page open over the rail (Components, Performance) would keep covering the NPU tab.
             "npu", "updates" -> { if (s.pageKey != null) a.onPageBack(); selected = target }
-            "setup:launcher" -> { SetupTabs.openLauncher = true; selected = "setup" }
+            "setup:launcher" -> { SetupTabs.openSection = SettingsSection.LAUNCHER; selected = "setup" }
             com.droiddeck.launcher.sync.SyncthingService.NAV -> com.droiddeck.launcher.sync.Syncthing.requestOpen()
             "setup:integration" -> { SetupTabs.openOverview = true; selected = "setup" }
             in SETTINGS_NAV -> { SetupTabs.openSection = SettingsSection.of(target.removePrefix("settings:")) ?: SettingsSection.OVERVIEW; selected = "setup" }
@@ -617,7 +628,7 @@ private fun FrontEndScreenBody(s: FrontEndState, a: FrontEndActions, page: (@Com
     var showDeveloperDisplayChoice by rememberSaveable { mutableStateOf(false) }
     var developerChoiceGuided by rememberSaveable { mutableStateOf(false) }
     var developerChoiceToggle by rememberSaveable { mutableStateOf(false) }
-    var guidedLimitEnabled by rememberSaveable { mutableStateOf(false) }
+    var guidedLimitEnabled by rememberSaveable { mutableStateOf<Boolean?>(false) }
     var appToChooseDisplay by remember { mutableStateOf<HomeApp.LaunchableApp?>(null) }
     val colors = MaterialTheme.colorScheme
     val pal = LocalPalette.current
@@ -647,7 +658,7 @@ private fun FrontEndScreenBody(s: FrontEndState, a: FrontEndActions, page: (@Com
             else showDeveloperDisplayChoice = true
         }
     }
-    val startGuidedPairing: (Boolean) -> Unit = { enabled ->
+    val startGuidedPairing: (Boolean?) -> Unit = { enabled ->
         a.onEnsureNotifications { granted ->
             if (granted) {
                 guidedLimitEnabled = enabled
@@ -675,6 +686,10 @@ private fun FrontEndScreenBody(s: FrontEndState, a: FrontEndActions, page: (@Com
                 if (error != null) startGuidedPairing(false)
             }
         }
+    }
+    val pairingStateVersion by com.droiddeck.launcher.core.WirelessAdbFix.pairingStateVersion.collectAsState()
+    LaunchedEffect(pairingStateVersion) {
+        if (pairingStateVersion > 0) a.onRefreshPhantomStatus()
     }
     LaunchedEffect(s.showPhantomGate, s.phantomProcessStatus) {
         if (phantomGateVisible) {
@@ -776,7 +791,17 @@ private fun FrontEndScreenBody(s: FrontEndState, a: FrontEndActions, page: (@Com
         }
     }
     LaunchedEffect(RailRequest.key) {
-        RailRequest.key?.let { showRailPage(it, true) }
+        val subtab = RailRequest.subtab
+        RailRequest.subtab = null
+        RailRequest.key?.let { key ->
+            if (key == "components" && subtab != null) {
+                railComponents = true
+                ComponentsEntry.asks++
+                a.onComponentsTab(subtab)
+            } else {
+                showRailPage(key, true)
+            }
+        }
         RailRequest.key = null
     }
     LaunchedEffect(SetupTabs.openSection) {
@@ -1003,8 +1028,8 @@ private fun FrontEndScreenBody(s: FrontEndState, a: FrontEndActions, page: (@Com
                         )
                     },
                     onOpenDeveloperOptions = requestChildProcessToggle,
-                    onPairWirelessDebugging = { startGuidedPairing(false) },
-                    onRequestWirelessAdb = startGuidedPairing,
+                    onPairWirelessDebugging = { startGuidedPairing(if (s.adbPaired) null else false) },
+                    onRequestWirelessAdb = { enabled -> startGuidedPairing(enabled) },
                 )
         }
 

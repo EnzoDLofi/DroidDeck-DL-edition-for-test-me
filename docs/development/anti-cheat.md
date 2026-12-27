@@ -36,6 +36,9 @@ every tool in `compatibilitytools.d`) check each `run` and `waitforexitandrun` b
   bridge libraries, otherwise the runtime's folder in any Steam library.
 - **Launch.** `droiddeck-fex proton <tool>/proton <verb> <args>`: FEX with the Steam Linux Runtime rootfs,
   keeping the game's own `STEAM_COMPAT_DATA_PATH` prefix.
+- **Xbox games.** `droiddeck-fex proton` asks `droiddeck-xbox` first, as `droiddeck-game-env` does on ARM64: the
+  decrypted view, the account bridge and the Windows runtime are the same, and each Wine program runs through
+  `droiddeck-fex proton`.
 
 Without the x86-64 tool or the runtime files the launch stays on ARM64 and the launcher logs why.
 `DROIDDECK_ANTICHEAT=off` in the game's launch options keeps it on ARM64. Picking the x86-64 tool for a

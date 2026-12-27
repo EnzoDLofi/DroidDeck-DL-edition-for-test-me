@@ -35,8 +35,12 @@ Retail kernels are GKI: `CHECKPOINT_RESTORE` is off, so pids, tids, `PR_SET_MM_M
 ## Slots
 
 Each frozen session is a directory under `/var/lib/droiddeck-snapshots` with its own id. The user
-manages them: nothing is limited or evicted, and freezing a game twice makes two slots. `meta.json`
-holds the game, when it was frozen and its size; `frame.jpg` is its last picture. `droiddeckctl state`
+manages manual saves: manual slots are not limited or evicted, and freezing a game twice makes two
+slots. `meta.json` holds the game, when it was frozen and its size. An automatic save has
+`auto: true` and uses rolling retention: a successful automatic save may prune older eligible
+automatic slots, and never deletes a manual save. Older slots and
+manual saves default to `auto: false`. The last picture is `frame.jpg`, taken from the paused frame
+when the save has no picture of its own. `droiddeckctl state`
 lists them under `session.snapshot.slots`, and `start steam --restore --slot <id>` thaws one.
 
 The UI calls them save states (the code still says frozen/thaw). The Save states tab lists them, each
@@ -44,9 +48,12 @@ with its picture, age and size, a Load state button and a two-step Discard (the 
 frees). A game's page uses its saved picture as the hero and puts a "Load <game> state" button above
 Play. Loading flies the picture from its tile into the session, saving lands it in the tile
 (`FrozenHandoff`), and discarding shatters it. The tab sits under More; its gear holds the switch for
-Save state and quit (off by default), and the tab stays when it is off. The switch stays off by
-default because a session started with it records every Vulkan command, which costs CPU-bound games
-up to half their frame rate.
+Save state and quit (off by default), and the tab stays when it is off. Recording every Vulkan
+command previously took the global record mutex on each call, which cost CPU-bound games up to half
+their frame rate. The shim now records into each command buffer's own arena without taking the
+global mutex (using a thread-local cache invalidated on cross-thread reset/end), and drops one-time
+primary command buffers as soon as they are submitted while keeping any open or unsubmitted ones
+ready for replay.
 
 The virtual pad's files (`SessionSnapshots.keepInput`) are kept with the slot and put back before a
 restore, so the controller works in a thawed session.
@@ -65,13 +72,13 @@ session was thawed from. What they do depend on:
 - The files their programs have mapped. Proton tools count as in use while any session is frozen, so
   queued component changes wait.
 - The staged GPU memory. The shims of a session write it to the one path they were started with
-  (`DD_VKSHIM_STAGE`, `…/vk`); a save moves that directory into the slot, and a thaw makes the path a
-  link to the slot's copy.
+  (`DD_VKSHIM_STAGE`, `…/vk`). A save hard-links the files into the slot so the live session can
+  still use them if publication fails. A thaw links the staging path to the slot’s directory.
 
 A slot goes when it is discarded and when its session is thawed and ends without being frozen again.
-A thawed session that is frozen again takes its own slot back. While it runs its slot cannot be
-discarded (`SessionSnapshots.held`): the restore reads the slot's files, and the staged GPU memory
-path points into it.
+A thawed session normally reuses its slot. When switching between manual and automatic saves,
+the app retires the original slot after the new one commits. While a thawed session runs, it holds
+its slot (`SessionSnapshots.held`) because the staged GPU memory path points into it.
 
 ## Save
 
@@ -91,7 +98,10 @@ path points into it.
    clients first, then Xwayland, then the compositors (a swapchain teardown does a Wayland round
    trip to a compositor that must still answer). Which process is a display server is read off its
    own listening sockets; `/proc/net/unix` is closed to apps on newer Android. A checkpoint takes
-   20 to 250 ms per process. A save that fails after this has the shims build their state again.
+   20 to 250 ms per process in the sessions measured above. The gate uses Linux `membarrier` where
+   available and falls back to a sequentially consistent fence on each outer call if `membarrier` is
+   unavailable or fails. A save that fails after driver release has the shims build their state
+   again.
 2. Every thread of every process is seized and interrupted with ptrace; the set is collected again
    until it holds still. A thread in a system call is rewound to re-issue it. A save given up lets
    every thread go before ddsnap exits: a thread a step or an injected call left in its SIGTRAP stop
@@ -123,7 +133,28 @@ path points into it.
    (its browser starts a new one) and a process the hook keeps lingering after its program exited. The
    Agent tab's programs load the session preload too, but are not the session's: they carry
    `DD_AGENT=1` and are left out, or a freeze would end the agent.
-5. The originals are killed.
+5. The app runs `ddsnap dump <dir> --commit-stdin --session`. After writing `set`, ddsnap prints
+   `ddsnap: ready` and keeps the guests stopped. The app copies the controller files, links the
+   GPU files, writes the metadata and renames `<id>.new` to `<id>`. Only then does it send `K` on
+   stdin to commit. The dumper resets TCP connections, kills the originals and drops the file
+   cache. The standalone `--kill` command commits without waiting for input.
+6. Before commit, `SIGTERM`, `A` or EOF cancels the dump. A queued `K` takes precedence over
+   `SIGTERM`. On cancellation the dumper removes `set` through an open directory descriptor, even
+   if the app renamed the directory before it died. It asks the Vulkan shims to rebuild and
+   detaches the stopped threads. The app rolls back a failed publication and keeps the previous
+   slot. Exit 75 means the session can continue. If the dumper could not restore a live socket
+   queue or remove a probe, it reports exit 77 on cancellation. A commit can still succeed.
+
+### Background saves
+
+`SessionService.saveSnapshot(automatic = true, slotOverride = id)` accepts a hidden, suspended
+session. It keeps the panel paused and rumble, audio and the microphone quiet while the guests
+wake. Disk spills must finish restoring before the dump. The controller skips the optional zRAM
+read-back. A refusal returns the hidden session to RAM suspend, and a final refusal blocks further
+automatic attempts for this session. The save wake lock covers re-suspension. A failed wake
+with an outstanding restore or a lost guest leaves recovery to the normal resume path.
+Returning during the dump requests cancellation. If commit won the race and the session is
+still visible, `SessionState.autoThawSlot` identifies the slot to restore.
 
 ## Restore
 

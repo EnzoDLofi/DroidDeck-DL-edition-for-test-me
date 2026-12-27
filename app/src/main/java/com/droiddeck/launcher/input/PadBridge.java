@@ -9,17 +9,21 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 
+import com.droiddeck.launcher.frontend.AndroidSteamApps;
 import com.droiddeck.launcher.session.SessionState;
 
 import java.io.File;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 public final class PadBridge {
     private static final String TAG = "PadBridge";
-    public static final int SLOTS = 4;
+    public static final int SLOTS = 10;
     public static final int LEFT_STICK = 1;
     public static final int RIGHT_STICK = 2;
     private static final float DEAD_ZONE = 0.12f;
@@ -44,11 +48,24 @@ public final class PadBridge {
     private static final long QAM_A_HOLD_MS = 200;
     static final long CONTROLLER_SETTLE_MS = 300;
     private static final long QAM_GUIDE_TAIL_MS = 200;
+    static final long MIRROR_RECHECK_MS = 5000;
+    static final Map<Integer, Long> mirrorChecks = new ConcurrentHashMap<>();
+    static LongSupplier mirrorClock = () -> System.nanoTime() / 1_000_000;
+    static Supplier<Boolean> appMirroring = () -> AndroidSteamApps.INSTANCE.running(new File("/proc"));
     private static final Handler chordHandler;
     static {
         android.os.HandlerThread thread = new android.os.HandlerThread("qam-chord", android.os.Process.THREAD_PRIORITY_DISPLAY);
         thread.start();
         chordHandler = new Handler(thread.getLooper());
+    }
+
+    static int nodeForPlayer(int player) {
+        return player < FakeInputWriter.MOUSE_SLOT ? player : player + 1;
+    }
+
+    public static int playerForNode(int node) {
+        if (node == FakeInputWriter.MOUSE_SLOT) return NO_CONTROLLER;
+        return node > FakeInputWriter.MOUSE_SLOT && node <= SLOTS ? node - 1 : node;
     }
 
     private final File fakeInputDir;
@@ -159,6 +176,54 @@ public final class PadBridge {
                 ? slotJoyCons.get(slot * 2 + side) : NO_CONTROLLER;
     }
 
+    private java.util.function.Consumer<PadState> capture;
+    private int remoteSlot = -1;
+    private final PadState remote = new PadState();
+    private final PadState withRemote = new PadState();
+    private InputRouter.PadSource remoteRoute;
+
+    public static PadBridge sender(File directory, java.util.function.Consumer<PadState> capture) {
+        PadBridge bridge = new PadBridge(directory);
+        bridge.capture = capture;
+        return bridge;
+    }
+
+    public synchronized int remoteInput(int preferred, PadState frame) {
+        if (remoteSlot < 0) {
+            int slot = RemoteSlots.choose(firstPlayerSlot(), preferred, owners);
+            if (slot < 0) return -1;
+            remoteSlot = slot;
+            if (inputRouter != null) remoteRoute = inputRouter.pad(InputRole.PHYSICAL, remote);
+        }
+        remote.copyFrom(frame);
+        publish(remoteSlot);
+        return remoteSlot - firstPlayerSlot();
+    }
+
+    public synchronized void disconnectRemote() {
+        int slot = remoteSlot;
+        if (slot < 0) return;
+        remote.clear();
+        publish(slot);
+        if (remoteRoute != null) remoteRoute.close();
+        remoteRoute = null;
+        remoteSlot = -1;
+        if (slot > 0 && owners[slot] == NO_CONTROLLER && playerWriters[slot] != null) {
+            playerWriters[slot].destroy();
+            playerWriters[slot] = null;
+        } else if (slot == 0 && !builtinPad && owners[0] == NO_CONTROLLER && open) {
+            writer.release();
+            open = false;
+        }
+    }
+
+    private PadState mergeRemote(int slot, PadState local) {
+        if (slot != remoteSlot) return local;
+        withRemote.copyFrom(local);
+        withRemote.merge(remoteRoute == null ? remote : remoteRoute.route(remote));
+        return withRemote;
+    }
+
     public PadBridge(File fakeInputDir) {
         this.fakeInputDir = fakeInputDir;
         writer = new FakeInputWriter(fakeInputDir.getAbsolutePath(), 0);
@@ -217,6 +282,7 @@ public final class PadBridge {
     }
 
     private int firstPlayerSlot() {
+        if (capture != null) return 0;
         return firstSlot;
     }
 
@@ -245,6 +311,7 @@ public final class PadBridge {
     }
 
     public synchronized boolean start() {
+        if (capture != null) return true;
         if (!open) {
             open = writer.open();
             Log.i(TAG, "ring slot 0" + (open ? " open" : " NOT open"));
@@ -253,6 +320,7 @@ public final class PadBridge {
     }
 
     public synchronized void stop() {
+        disconnectRemote();
         controllersSettling = false;
         mainHandler.removeCallbacks(settledSync);
         guideTapPressed = false;
@@ -311,7 +379,17 @@ public final class PadBridge {
         return device.isVirtual() || isSystemVirtualInputName(device.getName())
                 || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !device.isExternal()
                 && device.getVendorId() == 0x045e && device.getProductId() == 0x028e
-                && "Microsoft X-Box 360 Pad".equals(device.getName()));
+                && "Microsoft X-Box 360 Pad".equals(device.getName())
+                && belongsToMirroredApp(device.getId()));
+    }
+
+    private static boolean belongsToMirroredApp(int deviceId) {
+        long now = mirrorClock.getAsLong();
+        Long nextCheck = mirrorChecks.get(deviceId);
+        if (nextCheck != null && (nextCheck == Long.MAX_VALUE || now < nextCheck)) return nextCheck != Long.MAX_VALUE;
+        boolean mirrored = !Boolean.FALSE.equals(appMirroring.get());
+        mirrorChecks.put(deviceId, mirrored ? now + MIRROR_RECHECK_MS : Long.MAX_VALUE);
+        return mirrored;
     }
 
     private static boolean isDigitizer(InputDevice device) {
@@ -449,6 +527,7 @@ public final class PadBridge {
 
     /** Pairing two Joy-Cons releases what either one holds, so a waiting pair joins before its input counts. */
     private int inputSlotFor(InputDevice device) {
+        if (capture != null) return slotFor(device);
         if (controllersSettling) {
             if (playerSlot(device.getId()) < 0 && earlierControllersFillSlots(device)) return -1;
             pairWaitingJoyCon(device);
@@ -1490,8 +1569,8 @@ public final class PadBridge {
             Log.i(TAG, "\"" + device.getName() + "\" (id " + id + ") joins \"" + owner.getName() + "\" as player " + (slot + 1));
             return slot;
         }
-        for (int slot = firstPlayerSlot(); slot < SLOTS; slot++) {
-            if (owners[slot] != NO_CONTROLLER) continue;
+        for (int slot = firstPlayerSlot(); slot < (capture == null ? SLOTS : 1); slot++) {
+            if (owners[slot] != NO_CONTROLLER || (slot != firstPlayerSlot() && remoteSlot == slot)) continue;
             owners[slot] = id;
             if (slot == 0) primaryDevice = PhysicalInputKey.Companion.identity(device);
             Log.i(TAG, "\"" + device.getName() + "\" (id " + id + ") is player " + (slot + 1));
@@ -1562,13 +1641,17 @@ public final class PadBridge {
         if (slot == 0) {
             clearPlayerState(0);
             publish();
-            if (!builtinPad && open) {
+            if (!builtinPad && remoteSlot != 0 && open) {
                 writer.release();
                 open = false;
             }
             return;
         }
         clearPlayerState(slot);
+        if (slot == remoteSlot) {
+            publish(slot);
+            return;
+        }
         if (playerWriters[slot] != null) {
             playerWriters[slot].destroy();
             playerWriters[slot] = null;
@@ -1610,9 +1693,10 @@ public final class PadBridge {
             return;
         }
         PadState output = physicalRoutes[slot] == null ? playerStates[slot] : physicalRoutes[slot].route(playerStates[slot]);
+        output = mergeRemote(slot, output);
         FakeInputWriter player = playerWriters[slot];
         if (player == null) {
-            player = new FakeInputWriter(fakeInputDir.getAbsolutePath(), slot);
+            player = new FakeInputWriter(fakeInputDir.getAbsolutePath(), nodeForPlayer(slot));
             if (!player.open()) {
                 statDropped++;
                 return;
@@ -1628,7 +1712,7 @@ public final class PadBridge {
     }
 
     private void publish() {
-        if (!builtinPad && !open && owners[0] == NO_CONTROLLER && partners[0] == NO_CONTROLLER) return;
+        if (remoteSlot != 0 && !builtinPad && !open && owners[0] == NO_CONTROLLER && partners[0] == NO_CONTROLLER) return;
         PadState output = physicalRoutes[0] == null ? state : physicalRoutes[0].route(state);
         boolean mouseRoute = (!touchSources.isEmpty() || touchMouseActive) && touchRoute != null && touchRoute.active();
         touchMouseActive = mouseRoute && !touchSources.isEmpty();
@@ -1647,6 +1731,11 @@ public final class PadBridge {
             output = combinedState;
         }
         if (mouseRoute) touchRoute.accept(routedTouch);
+        if (capture != null) {
+            capture.accept(output);
+            return;
+        }
+        output = mergeRemote(0, output);
         boolean guide = systemGuidePressed || qamChordActive || guideTapPressed || homeGuidePressed;
         boolean routedQam = output.isDown(PadState.QAM);
         boolean routedQamStarted = routedQam && !routedQamPressed;

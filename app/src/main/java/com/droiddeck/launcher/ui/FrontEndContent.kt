@@ -259,6 +259,10 @@ private fun Content(
         DownloadsPage(s, a, modifier.padding(horizontal = padH).padding(top = padV))
         return
     }
+    if (selected == "files") {
+        com.droiddeck.launcher.files.FilesPage({ a.onAddGameExe(it.path) }, modifier)
+        return
+    }
     if (selected == "storage") {
         StorageTabPage(s, a, modifier.padding(horizontal = padH).padding(top = padV))
         return
@@ -277,6 +281,10 @@ private fun Content(
     }
     if (selected == NEXUS_TAB) {
         NexusPage(s, modifier.padding(horizontal = padH).padding(top = padV))
+        return
+    }
+    if (selected == "remote-controller") {
+        RemoteControllerPage(modifier.padding(horizontal = padH).padding(top = padV))
         return
     }
     if (selected == COMPANIONS_TAB) {

@@ -640,6 +640,7 @@ fun ComponentsPage(
                         progress = if (protons.busyId == row.id) protons.percent else null,
                         stage = if (protons.busyId == row.id) protons.stage else null,
                         enabled = idle,
+                        onStop = if (protons.busyId == row.id && protons.stoppable) ({ protonActions.onStop(row.id) }) else null,
                         onCancel = if (row.queued && protons.busyId == null && !protons.sessionRunning) ({ protonActions.onCancel(row.id) }) else null,
                         action = if (row.update != null) stringResource(R.string.common_update) else null,
                     ) { protonActions.onInstall(row.id) }
@@ -660,14 +661,17 @@ fun ComponentsPage(
         }
     }
     val actions: @Composable (String) -> Unit = { l ->
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             when (l) {
                 PROTON_TAB -> {
                     val idle = protons.busyId == null && protons.runtimeReady && !protons.sessionRunning
                     for (row in protons.rows.filter { it.installedAll.size > 1 }) {
                         val key = "older:${row.id}"
                         val older = row.installedAll.dropLast(1)
-                        Box(Modifier.trackRow(key, rowsAt)) {
+                        Box(Modifier.align(Alignment.CenterVertically).trackRow(key, rowsAt)) {
                             FocusText(stringResource(R.string.proton_remove_older, row.name), if (idle) pal.signal else colors.onSurfaceVariant) {
                                 if (!idle) return@FocusText
                                 ask(key, false, ctx.getString(R.string.proton_remove_older, row.name) + "?",
@@ -681,14 +685,14 @@ fun ComponentsPage(
                     val managedDxvk = ComponentsManager.runtimeManaged(l, gpu.systemPowerVr)
                     SmallButton(
                         stringResource(R.string.comp_import_wcp), onClick = onImport,
-                        modifier = if (managedDxvk) Modifier.focusRequester(firstRow) else Modifier,
+                        modifier = Modifier.align(Alignment.CenterVertically).let { if (managedDxvk) it.focusRequester(firstRow) else it },
                     )
                     val st = compState(l)
                     val p = view?.proton
                     val build = p?.let { ComponentsManager.safeName(it.version) }
                     if (st != null && p != null && st.activeFile != null && view.originals.any { it.comp == l && it.protonVersion == build }) {
                         val label = ComponentsManager.LABEL[l] ?: l
-                        Box(Modifier.trackRow("restore:$l", rowsAt)) {
+                        Box(Modifier.align(Alignment.CenterVertically).trackRow("restore:$l", rowsAt)) {
                             if (managedDxvk) SmallButton(stringResource(R.string.comp_restore_original), enabled = false) {}
                             else FocusText(stringResource(R.string.comp_restore_original), pal.signal) {
                                 ask("restore:$l", false, ctx.getString(R.string.comp_restore_title, label), ctx.getString(R.string.comp_restore_original_body, p.name, label), ctx.getString(R.string.common_restore), false, ctx.getString(R.string.comp_restore_original)) {
@@ -1096,13 +1100,14 @@ fun ComponentsPage(
         // The tab row needs about 720 dp beside the title; below that the Proton list also leaves its components too little room.
         val stacked = narrow || maxWidth < 720.dp
         stackedNow[0] = stacked
+        val badgedTabs = if (protons.rows.any { it.update != null }) setOf(PROTON_TAB) else emptySet()
         Column(
             Modifier.fillMaxSize().padding(horizontal = if (narrow) 16.dp else 22.dp).padding(top = if (narrow) 12.dp else 18.dp)
                 .bumpers(onPrevious = { pickTab(layerStep(tab, -1)) }, onNext = { pickTab(layerStep(tab, 1)) }),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.comp_title), fontSize = if (narrow) 22.sp else 26.sp, fontWeight = FontWeight.Bold, color = colors.onBackground, maxLines = 1)
-                if (!stacked) PageTabs(tab, tabFocus, fill = false, modifier = Modifier.padding(start = 10.dp)) { pickTab(it) }
+                if (!stacked) PageTabs(tab, tabFocus, fill = false, modifier = Modifier.padding(start = 10.dp), badged = badgedTabs) { pickTab(it) }
                 Spacer(Modifier.weight(1f))
                 HopBackChip(onBack)
                 val refreshing = checking || gpu.checking
@@ -1110,7 +1115,7 @@ fun ComponentsPage(
                     onRefresh(); gpuActions.onRefresh()
                 }
             }
-            if (stacked) PageTabs(tab, tabFocus, fill = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { pickTab(it) }
+            if (stacked) PageTabs(tab, tabFocus, fill = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), badged = badgedTabs) { pickTab(it) }
             Spacer(Modifier.height(14.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 AnimatedContent(tab, transitionSpec = { fadeIn(Motion.tw(200)) togetherWith fadeOut(Motion.tw(120)) }, label = "compTab") { t ->
@@ -1692,7 +1697,7 @@ internal fun DeleteButton(name: String, modifier: Modifier = Modifier, enabled: 
 private fun GetLine(
     name: String, detail: String, progress: Int?, enabled: Boolean,
     badge: String? = null, stage: String? = null, onCancel: (() -> Unit)? = null, action: String? = null,
-    channel: (@Composable () -> Unit)? = null, onGet: () -> Unit,
+    channel: (@Composable () -> Unit)? = null, onStop: (() -> Unit)? = null, onGet: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val pal = LocalPalette.current
@@ -1704,8 +1709,10 @@ private fun GetLine(
             Text(name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.onBackground, maxLines = 2, overflow = TextOverflow.Ellipsis)
             DetailLine(stage ?: detail, badge)
         }
-        if (progress != null) ProgressBit(progress)
-        else {
+        if (progress != null) {
+            if (onStop != null) FocusText(stringResource(R.string.agent_stop), pal.signal, onClick = onStop)
+            ProgressBit(progress)
+        } else {
             if (onCancel != null) FocusText(stringResource(R.string.proton_cancel_queued), pal.signal, onClick = onCancel)
             channel?.invoke()
             SmallButton(action ?: stringResource(R.string.comp_get), enabled = enabled, accent = true, onClick = onGet)
@@ -1838,10 +1845,12 @@ class ProtonsState(
     val sessionRunning: Boolean = false,
     val experimental: List<String> = emptyList(),
     val experimentalReleases: List<ExperimentalProtons.Release> = emptyList(),
+    val stoppable: Boolean = false,
 )
 
 class ProtonsActions(
     val onInstall: (String) -> Unit = {},
+    val onStop: (String) -> Unit = {},
     val onCancel: (String) -> Unit = {},
     val onRemove: (String, String) -> Unit = { _, _ -> },
     val onRemoveOlder: (String) -> Unit = {},

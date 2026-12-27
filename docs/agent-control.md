@@ -20,8 +20,9 @@ and reports every run.
   `droiddeck-session`). It runs commands with the session's own environment, publishes gamescope's
   focus, and talks to the Steam client's DevTools, which only accepts guest processes. The app and
   the agent exchange request and answer files under the session root (`files/session/agent`).
-  In a gaming session it also runs `droiddeck-login1` and `droiddeck-pace-cores` as threads, asked for
-  by the session script; each runs as its own process when the agent cannot take it.
+  In a gaming session it also runs `droiddeck-login1`, `droiddeck-pace-cores`, `droiddeck-text-input` and
+  `droiddeck-documents` as threads, asked for by the session script; each runs as its own process when the
+  agent cannot take it.
 - **The UI dump** reads the app's Compose semantics from inside the app (`agent/AgentUi.kt`), so it
   works on every display and window. UI Automator, by contrast, dumps whichever window has focus,
   which on a dual-screen device is often another app's.
@@ -47,7 +48,7 @@ Player controls and observations work over authorized ADB on any build: `state`,
 
 **Setup > Developer > droiddeckctl** is off by default in every build, including debug builds.
 It enables `run`, `guest`, `cdp`, all `env` operations, `override`, `prefs`, `settings set`, `steam`,
-`companion` ([companion packages](development/bottom-screen-companion-api.md#companion-packages)),
+`companion` ([companion packages](https://github.com/Droid-Deck/DroidDeck/blob/main/docs/development/bottom-screen-companion-api.md#companion-packages)),
 and `glasses raw`. The
 toggle switches directly without a confirmation dialog. The bridge refuses to change it through `ui`
 or preference writes. `prefs set` refuses to change the type a key is stored as; remove the key
@@ -602,5 +603,5 @@ ranks a saved local log without ADB. This measures PRoot handler work, not full 
 `override libddfastpath.so FILE` selects a glibc ARM64 shared library in the next session's preload
 list, reports its SHA-256, and refuses installation until the current session stops. It lasts for
 one session; the next session stages the bundled library again. See
-[the profiling workflow](development/proot-performance.md#finding-the-next-fast-path) for timing
+[the profiling workflow](https://github.com/Droid-Deck/DroidDeck/blob/main/docs/development/proot-performance.md#finding-the-next-fast-path) for timing
 boundaries, build commands, path diagnostics, and A/B validation.

@@ -177,7 +177,8 @@ class NativeHookGoIdentityTest(unittest.TestCase):
             cmd = []
             env.update(hook_env)
         subprocess.run(cmd + [str(self.launcher), str(program)], env=env, capture_output=True, timeout=120)
-        return b"CXGOSYS1" in program.read_bytes()
+        data = program.read_bytes()
+        return b"CXGOSYS1" in data and b"CXLIBEND" not in data
 
     def run_go(self, program):
         cmd = list(self.prefix) + [str(program)]
@@ -259,6 +260,29 @@ class NativeHookGoIdentityTest(unittest.TestCase):
                 undone = packed.read_bytes()
                 self.assertEqual(undone[:len(original)], original)
                 self.assertEqual(undone[len(original):].strip(b"\0"), b"later")
+
+    def test_an_undo_that_was_cut_short_is_finished_later(self):
+        program = self.static.with_name("go-static-cut")
+        shutil.copy2(self.static, program)
+        self.assertFalse(self.prepare(program, DDNATV_NO_GOSYS="1"))
+        original = program.read_bytes()
+        self.assertTrue(self.prepare(program))
+        patched = program.read_bytes()
+        start = patched.index(b"CXGOSYS1")
+        trailer = patched.index(b"CXGOEND1", start)
+        table, = struct.unpack_from("<Q", patched, 32)
+        count, = struct.unpack_from("<H", patched, 56)
+        flags = [table + i * 56 + 4 for i in range(count)]
+        body = bytearray(patched)
+        body[start:trailer] = bytes(trailer - start)
+        headers = bytearray(body)
+        for at in flags:
+            headers[at:at + 4] = original[at:at + 4]
+        for name, cut in (("body", body), ("headers", headers)):
+            with self.subTest(name=name):
+                program.write_bytes(cut)
+                self.assertFalse(self.prepare(program, DDNATV_NO_GOSYS="1"))
+                self.assertEqual(program.read_bytes(), original)
 
     def test_starts_at_the_same_time_prepare_a_program_once(self):
         for name, plain in self.packed.items():
