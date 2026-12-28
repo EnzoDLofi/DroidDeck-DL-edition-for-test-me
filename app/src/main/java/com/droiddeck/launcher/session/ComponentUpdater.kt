@@ -352,15 +352,18 @@ object ComponentUpdater {
         trialFexLinux(context, state, notes)
         pinFexWindows(context, state)
         val rejectedNightlies = rejectedDxvkNightlies(state)
-        if (!hasPendingDxvkRestore(state)) ComponentsManager.pinnedAutoDxvk(context, rejectedNightlies)?.let { pinned ->
-            val saveSucceeded = save(context, state)
-            runCatching { ComponentsManager.ensureForcedPackages(context, rejectedNightlies) }
-                .onSuccess { if (it != null) Log.i(TAG, it) }.onFailure { Log.w(TAG, "pinned DXVK", it) }
-            val persisted = load(context)
-            if (saveSucceeded) state = persisted else mergeForcedDxvkTrials(state, persisted)
-            val followers = protons.filter { ComponentUpdates.follows(it) && ComponentsManager.supports(it, "dxvk") }.map { it.id to it.version }
-            if (pinnedHeld(pinned, followers, ComponentsManager.activeChoices(context), pinnedBase())) state.remove(PINNED_NOTE)
-            else state.put(PINNED_NOTE, context.getString(R.string.comp_auto_install_failed, pinned.removeSuffix(".wcp")))
+        if (SessionPrefs.autoTakenOver(context, "dxvk") && !hasPendingDxvkRestore(state)) {
+            val pinned = ComponentsManager.pinnedAutoDxvk(context, rejectedNightlies)
+            if (pinned != null) {
+                val saveSucceeded = save(context, state)
+                runCatching { ComponentsManager.ensureForcedPackages(context, rejectedNightlies, pinned) }
+                    .onSuccess { if (it != null) Log.i(TAG, it) }.onFailure { Log.w(TAG, "pinned DXVK", it) }
+                val persisted = load(context)
+                if (saveSucceeded) state = persisted else mergeForcedDxvkTrials(state, persisted)
+                val followers = protons.filter { ComponentUpdates.follows(it) && ComponentsManager.supports(it, "dxvk") }.map { it.id to it.version }
+                if (pinnedHeld(pinned, followers, ComponentsManager.activeChoices(context), pinnedBase())) state.remove(PINNED_NOTE)
+                else state.put(PINNED_NOTE, context.getString(R.string.comp_auto_install_failed, pinned.removeSuffix(".wcp")))
+            }
         }
         val due = force || System.currentTimeMillis() - state.optLong("checkedAt") >= CHECK_EVERY_MS
         val wanted = ComponentsManager.COMPONENTS.filter { managed(context, it) }

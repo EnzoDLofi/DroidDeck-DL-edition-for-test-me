@@ -25,6 +25,21 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 
+internal class NightlyDigestMemoizer {
+    private data class Key(val path: String, val length: Long, val lastModified: Long, val digest: String)
+    private data class Entry(val key: Key, val verified: Boolean)
+
+    private val entries = HashMap<String, Entry>()
+
+    @Synchronized
+    fun verified(file: File, digest: String, check: () -> Boolean): Boolean {
+        val path = file.absolutePath
+        val key = Key(path, file.length(), file.lastModified(), digest)
+        entries[path]?.takeIf { it.key == key }?.let { return it.verified }
+        return check().also { entries[path] = Entry(key, it) }
+    }
+}
+
 object ComponentsManager {
     private const val TAG = "Components"
     internal const val DD_COMPONENTS = "Droid-Deck/DroidDeck-Components"
@@ -2218,12 +2233,14 @@ object ComponentsManager {
         val fallback = if (followsArm64ecRule) autoDxvk(gpu)?.file else forcedDxvk(gpu)?.file
         if (latest != null && fallback != null) {
             val wcp = File(packagesDir(context), safeName(latest.file))
-            val verifiedNightly = wcp.isFile && runCatching {
-                val info = packageInfo(context, wcp)
-                info.comp == "dxvk" && info.file == latest.file &&
-                    Hashes.isGithubSha256(latest.digest) &&
-                    Hashes.sha256(wcp).equals(latest.digest.substringAfter(':'), true)
-            }.getOrDefault(false)
+            val verifiedNightly = wcp.isFile && pinnedNightlyDigestMemoizer.verified(wcp, latest.digest) {
+                runCatching {
+                    val info = packageInfo(context, wcp)
+                    info.comp == "dxvk" && info.file == latest.file &&
+                        Hashes.isGithubSha256(latest.digest) &&
+                        Hashes.sha256(wcp).equals(latest.digest.substringAfter(':'), true)
+                }.getOrDefault(false)
+            }
             val choices = activeChoices(context)
             val allUseFallback = followers.isNotEmpty() && followers.all { p ->
                 val choice = choices[p.id]?.get("dxvk")
@@ -2331,6 +2348,8 @@ object ComponentsManager {
     internal fun catalogMatch(items: List<CatalogItem>, file: String, release: String): CatalogItem? =
         items.firstOrNull { it.file == file && it.release == release }
 
+    private val pinnedNightlyDigestMemoizer = NightlyDigestMemoizer()
+
     private val forcedLock = Any()
 
     fun ensureForcedPackages(context: Context): String? =
@@ -2349,13 +2368,16 @@ object ComponentsManager {
         }?.toList().orEmpty()
     }
 
-    internal fun ensureForcedPackages(context: Context, rejected: Set<String>): String? {
+    internal fun ensureForcedPackages(context: Context, rejected: Set<String>): String? =
+        ensureForcedPackages(context, rejected, pinnedAutoDxvk(context, rejected))
+
+    internal fun ensureForcedPackages(context: Context, rejected: Set<String>, pinnedAutoFile: String?): String? {
         if (ComponentUpdater.hasPendingDxvkRestore(context)) return null
         return ComponentUpdater.withRejectedDxvkNightlies(context, rejected) { rejectedAtCommit ->
             pendingForcedDxvkTrials(context).forEach {
                 ComponentUpdater.recordForcedDxvkTrial(context, it.proton, it.previous, it.target, it.generation)
             }
-            val pinnedAuto = pinnedAutoDxvk(context, rejectedAtCommit) != null
+            val pinnedAuto = pinnedAutoFile != null
             val trials = mutableListOf<ForcedDxvkTrial>()
             val result = synchronized(forcedLock) { ensureForcedPackages(
                 context, GpuInfo.detect(),

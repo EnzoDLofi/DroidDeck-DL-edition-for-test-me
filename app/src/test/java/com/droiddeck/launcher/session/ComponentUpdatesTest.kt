@@ -35,6 +35,39 @@ class ComponentUpdatesTest {
         item("DD-FEXCore-2611+3-nightly.wcp", "fex"),
     )
 
+    @Test fun nightlyDigestMemoizerRechecksOnlyWhenItsKeyChanges() {
+        val dir = Files.createTempDirectory("nightly-digest-memo").toFile()
+        try {
+            val file = File(dir, "package.wcp").apply { writeText("one") }
+            val memoizer = NightlyDigestMemoizer()
+            var checks = 0
+
+            assertTrue(memoizer.verified(file, "sha256:a") { checks++; true })
+            assertTrue(memoizer.verified(file, "sha256:a") { checks++; false })
+            assertEquals(1, checks)
+
+            assertFalse(memoizer.verified(file, "sha256:b") { checks++; false })
+            assertEquals(2, checks)
+
+            file.writeText("longer")
+            assertTrue(memoizer.verified(file, "sha256:b") { checks++; true })
+            assertEquals(3, checks)
+
+            file.setLastModified(file.lastModified() + 2_000L)
+            assertFalse(memoizer.verified(file, "sha256:b") { checks++; false })
+            assertEquals(4, checks)
+
+            val other = File(dir, "other.wcp").apply {
+                writeText("longer")
+                setLastModified(file.lastModified())
+            }
+            assertTrue(memoizer.verified(other, "sha256:b") { checks++; true })
+            assertEquals(5, checks)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun failedQueuedRequestDoesNotReplaceConfirmedChoiceDuringHandoff() {
         val state = JSONObject()
             .put("active", JSONObject().put("old", JSONObject().put("dxvk", JSONObject()

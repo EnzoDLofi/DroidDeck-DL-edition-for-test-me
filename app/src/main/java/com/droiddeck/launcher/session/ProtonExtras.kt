@@ -35,6 +35,7 @@ object ProtonExtras {
         private set
     @Volatile private var checkedArchive: Triple<String, Long, Long>? = null
     @Volatile private var checkedDigest: String? = null
+    @Volatile var archiveRejected = false
 
     private fun fingerprint(archive: File) = Triple(archive.path, archive.length(), archive.lastModified())
     @Volatile
@@ -554,6 +555,7 @@ object ProtonExtras {
                 onProgress(downloading, if (fraction < 0) -1 else (fraction * 100f).toInt().coerceIn(0, 100))
             }
             if (downloaded) break
+            archiveRejected = archiveRejected || Downloader.lastRejected()
             if (cancelled?.asBoolean == true) return context.getString(R.string.pextra_interrupted)
             if (attempt < 4) {
                 onProgress(context.getString(R.string.pextra_retrying, attempt + 2, 5), -1)
