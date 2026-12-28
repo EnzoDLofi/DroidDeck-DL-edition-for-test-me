@@ -305,6 +305,15 @@ struct surface {
     struct wl_list frames;
     struct wl_list feedback;
     int drawn;
+    int acquire_unwaited;
+    struct wl_event_source *acquire_sources[5];
+    int acquire_source_fds[5];
+    int acquire_source_count;
+    struct wl_event_source *acquire_retry_timer;
+    int redraw_pending;
+    int64_t acquire_unwaited_since_ns;
+    int acquire_display_geometry_valid, acquire_display_x, acquire_display_y;
+    int acquire_display_w, acquire_display_h;
     int64_t next_release_ns;
     int releases_pending;
     int release_pace_open;
@@ -472,6 +481,13 @@ static struct {
 
 static void schedule_render(void);
 static void on_commit_idle(void *data);
+static int on_fallback_timer(void *data);
+struct surface_state;
+static int surface_acquire_ready(struct surface *s);
+static void surface_unwatch_acquire(struct surface *s);
+static int state_unfinished_fd(const struct surface *s, const struct surface_state *st, int *unwaited);
+static void surface_track_acquire(struct surface *s, int unwaited);
+static int on_acquire_retry(void *data);
 
 static int64_t now_ns(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -656,10 +672,7 @@ static void describe(const struct surface *s, char *out, size_t size);
 static int64_t track_panel_period(int64_t period, int64_t gap) {
     static int skips;
     if (gap < 3000000LL) return period;
-    if (gap >= 100000000LL) {
-        skips = 0;
-        return period;
-    }
+    if (gap >= 100000000LL) { skips = 0; return period; }
     if (period <= 0) return gap;
     const int64_t refreshes = (gap + period / 2) / period;
     skips = refreshes > 1 ? skips + 1 : 0;
@@ -1419,6 +1432,8 @@ const struct droiddeck_color *droiddeck_surface_color(const struct surface *s) {
 
 
 static void surface_destroy(struct wl_client *c, struct wl_resource *r) {
+    struct surface *s = wl_resource_get_user_data(r);
+    surface_unwatch_acquire(s);
     wl_resource_destroy(r);
 }
 static void surface_attach(struct wl_client *c, struct wl_resource *r,
@@ -1490,6 +1505,19 @@ static unsigned feedback_discard_all(struct wl_list *list) {
         n++;
     }
     return n;
+}
+
+#define DEFERRED_FEEDBACK_LIMIT 64
+
+static void feedback_bound_deferred(struct surface *s) {
+    if (!s->acquire_unwaited) return;
+    unsigned count = 0;
+    struct wl_resource *fb;
+    wl_resource_for_each(fb, &s->feedback) count++;
+    if (count <= DEFERRED_FEEDBACK_LIMIT) return;
+
+    /* Feedback objects for one submission must share the same outcome. */
+    g_pace.undrawn += feedback_discard_all(&s->feedback);
 }
 
 static uint32_t nominal_refresh_ns(void) {
@@ -1661,7 +1689,31 @@ static void surface_drop_idle(struct surface *s) {
     if (buffer) send_buffer_release(buffer);
 }
 
+static struct surface *g_zero_copy_shown, *g_unwaited, *g_unwaited_omitted;
+static int64_t g_unwaited_since_ns;
+#define UNWAITED_BUFFER_LIMIT_NS 100000000LL
+
 static void surface_state_apply(struct surface *s, struct surface_state *st) {
+    const int attaches = st->attach;
+    int unwaited = 0;
+    if (attaches) {
+        state_unfinished_fd(s, st, &unwaited);
+        if (unwaited) {
+            int old_w, old_h;
+            surface_size(s, &old_w, &old_h);
+            s->acquire_display_geometry_valid = 1;
+            s->acquire_display_x = s->placed ? s->x : 0;
+            s->acquire_display_y = s->placed ? s->y : 0;
+            s->acquire_display_w = old_w;
+            s->acquire_display_h = old_h;
+        } else {
+            s->acquire_display_geometry_valid = 0;
+        }
+        surface_unwatch_acquire(s);
+        s->acquire_unwaited = 0;
+        s->acquire_unwaited_since_ns = 0;
+        if (g_unwaited == s) { g_unwaited = NULL; g_unwaited_since_ns = 0; }
+    }
     if (st->src_set) {
         s->src_set = st->src[2] > 0;
         memcpy(s->src, st->src, sizeof(s->src));
@@ -1675,6 +1727,8 @@ static void surface_state_apply(struct surface *s, struct surface_state *st) {
     s->damage_buf = st->damage_buf;
     s->damage_local = st->damage_local;
     if (st->attach) {
+        /* A newer attachment supersedes the readiness redraw for the old buffer. */
+        s->redraw_pending = 0;
         struct wl_resource *buffer = st->buffer;
         struct dmabuf_buffer *db = get_dmabuf(buffer);
         struct wl_shm_buffer *shm = buffer && !db ? wl_shm_buffer_get(buffer) : NULL;
@@ -1735,12 +1789,12 @@ static void surface_state_apply(struct surface *s, struct surface_state *st) {
         if (s->has_content) map_toplevel(s);
         else unmap_toplevel(s);
     }
+    if (attaches) surface_track_acquire(s, unwaited);
     schedule_render();
 }
 
 #define COMMIT_WAIT_LIMIT_MS 1000
 
-static struct surface *g_zero_copy_shown, *g_unwaited;
 
 static int state_unfinished_fd(const struct surface *s, const struct surface_state *st, int *unwaited) {
     struct dmabuf_buffer *db = st->attach ? get_dmabuf(st->buffer) : NULL;
@@ -1761,23 +1815,132 @@ static int state_unfinished_fd(const struct surface *s, const struct surface_sta
     return fd;
 }
 
-static void settle_unwaited(void) {
-    struct surface *s = g_unwaited;
+static void surface_unwatch_acquire(struct surface *s) {
     if (!s) return;
-    g_unwaited = NULL;
+    if (s->acquire_retry_timer) wl_event_source_remove(s->acquire_retry_timer);
+    s->acquire_retry_timer = NULL;
+    for (int i = 0; i < s->acquire_source_count; i++) {
+        if (s->acquire_sources[i]) wl_event_source_remove(s->acquire_sources[i]);
+        s->acquire_sources[i] = NULL;
+        s->acquire_source_fds[i] = -1;
+    }
+    s->acquire_source_count = 0;
+}
+
+static int surface_acquire_ready(struct surface *s) {
+    if (!s || !s->acquire_unwaited) return 1;
     struct dmabuf_buffer *db = s->dmabuf_buf;
-    const int64_t deadline = now_ns() + 100000000LL;
     for (int i = -1; db && i < db->n_planes; i++) {
         const int fd = i < 0 ? dd_frame_acquire_fd(&s->frame_acquire) : db->fd[i];
         if (fd < 0) continue;
         struct pollfd p = {.fd = fd, .events = POLLIN};
-        for (;;) {
-            const int64_t left = deadline - now_ns();
-            const int r = poll(&p, 1, left > 0 ? (int)((left + 999999) / 1000000) : 0);
-            if (r >= 0 || errno != EINTR || left <= 0) break;
-        }
+        int r;
+        do { r = poll(&p, 1, 0); } while (r < 0 && errno == EINTR);
+        if (r <= 0 || !(p.revents & POLLIN)) return 0;
+    }
+    surface_unwatch_acquire(s);
+    s->acquire_unwaited = 0;
+    s->acquire_display_geometry_valid = 0;
+    s->redraw_pending = 1;
+    s->acquire_unwaited_since_ns = 0;
+    if (g_unwaited == s) {
+        g_unwaited = NULL;
+        g_unwaited_since_ns = 0;
+    }
+    schedule_render();
+    return 1;
+}
+
+static int on_unwaited_ready(int fd, uint32_t mask, void *data) {
+    struct surface *s = data;
+    (void)mask;
+    for (int i = 0; s && i < s->acquire_source_count; i++) {
+        if (s->acquire_source_fds[i] != fd) continue;
+        if (s->acquire_sources[i]) wl_event_source_remove(s->acquire_sources[i]);
+        s->acquire_sources[i] = NULL;
+        s->acquire_source_fds[i] = -1;
+        break;
+    }
+    surface_acquire_ready(s);
+    return 0;
+}
+
+static int surface_watch_acquire(struct surface *s) {
+    if (!s || !s->acquire_unwaited) return 0;
+    struct wl_event_loop *loop = wl_display_get_event_loop(g_display);
+    struct dmabuf_buffer *db = s->dmabuf_buf;
+    for (int i = -1; db && i < db->n_planes; i++) {
+        const int fd = i < 0 ? dd_frame_acquire_fd(&s->frame_acquire) : db->fd[i];
+        if (fd < 0) continue;
+        int duplicate = 0;
+        for (int j = 0; j < s->acquire_source_count; j++)
+            if (s->acquire_source_fds[j] == fd) duplicate = 1;
+        if (duplicate) continue;
+        if (s->acquire_source_count >= 5) { surface_unwatch_acquire(s); return -1; }
+        const int n = s->acquire_source_count++;
+        s->acquire_source_fds[n] = fd;
+        s->acquire_sources[n] = wl_event_loop_add_fd(loop, fd, WL_EVENT_READABLE, on_unwaited_ready, s);
+        if (!s->acquire_sources[n]) { surface_unwatch_acquire(s); return -1; }
+    }
+    if (!s->acquire_source_count) return surface_acquire_ready(s) ? 0 : -1;
+    return 0;
+}
+
+static int settle_unwaited(void) {
+    return !g_unwaited || !g_unwaited->acquire_unwaited;
+}
+static int on_acquire_retry(void *data) {
+    struct surface *s = data;
+    if (!s || !s->acquire_unwaited) {
+        if (s && s->acquire_retry_timer) wl_event_source_remove(s->acquire_retry_timer);
+        if (s) s->acquire_retry_timer = NULL;
+        return 0;
+    }
+    if (surface_acquire_ready(s)) return 0;
+    const int64_t elapsed = now_ns() - s->acquire_unwaited_since_ns;
+    if (elapsed >= UNWAITED_BUFFER_LIMIT_NS) {
+        droiddeck_log("compositor", "producer fence watch unavailable for 100 ms; deferring this surface until a new attachment");
+        if (s->acquire_retry_timer) wl_event_source_remove(s->acquire_retry_timer);
+        s->acquire_retry_timer = NULL;
+        return 0;
+    }
+    if (s->acquire_retry_timer) {
+        const int64_t left_ns = UNWAITED_BUFFER_LIMIT_NS - elapsed;
+        const int left_ms = (int)((left_ns + 999999LL) / 1000000LL);
+        wl_event_source_timer_update(s->acquire_retry_timer, left_ms > 0 ? left_ms : 1);
+    }
+    return 0;
+}
+
+static void surface_track_acquire(struct surface *s, int unwaited) {
+    if (!s) return;
+    if (!unwaited) {
+        s->acquire_unwaited = 0;
+        s->acquire_unwaited_since_ns = 0;
+        if (g_unwaited == s) { g_unwaited = NULL; g_unwaited_since_ns = 0; }
+        return;
+    }
+    if (!s->acquire_unwaited || s->acquire_unwaited_since_ns <= 0)
+        s->acquire_unwaited_since_ns = now_ns();
+    s->acquire_unwaited = 1;
+    if (g_unwaited != s || g_unwaited_since_ns <= 0)
+        g_unwaited_since_ns = s->acquire_unwaited_since_ns;
+    g_unwaited = s;
+    if (surface_watch_acquire(s) == 0) return;
+
+    droiddeck_log("compositor", "could not watch an unfinished producer buffer fence; checking readiness on a bounded retry");
+    if (surface_acquire_ready(s)) return;
+    struct wl_event_loop *loop = wl_display_get_event_loop(g_display);
+    if (!s->acquire_retry_timer)
+        s->acquire_retry_timer = wl_event_loop_add_timer(loop, on_acquire_retry, s);
+    if (!s->acquire_retry_timer ||
+        wl_event_source_timer_update(s->acquire_retry_timer, 100) != 0) {
+        if (s->acquire_retry_timer) wl_event_source_remove(s->acquire_retry_timer);
+        s->acquire_retry_timer = NULL;
+        droiddeck_log("compositor", "acquire readiness retry unavailable; leaving the unfinished attachment omitted until replacement");
     }
 }
+
 
 static void surface_state_discard(struct surface_state *st) {
     dd_frame_acquire_clear(&st->frame_acquire);
@@ -1860,7 +2023,6 @@ static void surface_wait_end(struct surface *s, int over_limit) {
     g_perf.commit_wait_ns += waited;
     if (waited > g_perf.commit_wait_max_ns) g_perf.commit_wait_max_ns = waited;
     if (over_limit) g_perf.commit_wait_limits++;
-    if (st->attach && g_unwaited == s) g_unwaited = NULL;
     surface_state_apply(s, st);
     free(st);
 }
@@ -1911,9 +2073,7 @@ static void surface_commit(struct wl_client *c, struct wl_resource *r) {
             surface_state_merge(s->waiting, &now);
             s->waiting = NULL;
         }
-        const int attaches = now.attach;
         surface_state_apply(s, &now);
-        if (attaches && g_unwaited == s) g_unwaited = NULL;
         return;
     }
     surface_state_take(s, st);
@@ -1941,7 +2101,6 @@ static void surface_commit(struct wl_client *c, struct wl_resource *r) {
         s->waiting = st;
         return;
     }
-    const int attaches = st->attach;
     if (was_waiting) {
         s->waiting = st;
         surface_wait_end(s, fd >= 0 && left_ms <= 0);
@@ -1949,8 +2108,7 @@ static void surface_commit(struct wl_client *c, struct wl_resource *r) {
         surface_state_apply(s, st);
         free(st);
     }
-    if (unwaited) g_unwaited = s;
-    else if (attaches && g_unwaited == s) g_unwaited = NULL;
+    feedback_bound_deferred(s);
 }
 static void surface_set_buffer_transform(struct wl_client *c, struct wl_resource *r, int32_t t) {}
 static void surface_set_buffer_scale(struct wl_client *c, struct wl_resource *r, int32_t s) {}
@@ -2190,11 +2348,11 @@ static void detach_from_parent(struct surface *s) {
 
 static void surface_resource_destroy(struct wl_resource *r) {
     struct surface *s = wl_resource_get_user_data(r);
+    if (!s) return;
+    surface_unwatch_acquire(s);
     dd_frame_acquire_clear(&s->pending_frame_acquire);
     struct surface *child, *tmp;
     struct wl_resource *cb, *cbtmp;
-
-    if (!s) return;
     for (int i = 0; i < g_nptrs; i++) if (g_ptrs[i].focus == r) g_ptrs[i].focus = NULL;
     for (int i = 0; i < g_nkbs; i++) if (g_kbs[i].focus == r) g_kbs[i].focus = NULL;
     touch_cancel_surface(s);
@@ -2226,7 +2384,8 @@ static void surface_resource_destroy(struct wl_resource *r) {
         s->waiting = NULL;
     }
     if (g_zero_copy_shown == s) g_zero_copy_shown = NULL;
-    if (g_unwaited == s) g_unwaited = NULL;
+    if (g_unwaited == s) { g_unwaited = NULL; g_unwaited_since_ns = 0; }
+    if (g_unwaited_omitted == s) g_unwaited_omitted = NULL;
     pending_releases_forget_surface(s);
     drop_dmabuf(s, 0);
     ahb_swapchain_surface_gone(s);
@@ -2854,6 +3013,10 @@ static int surface_translucent(const struct surface *s, int w, int h) {
 }
 
 static void add_surface(struct draw_list *dl, struct surface *s, int ox, int oy) {
+    if (s->acquire_unwaited && !s->redraw_pending) {
+        g_unwaited_omitted = s;
+        return;
+    }
     struct vkp_image *img = surface_image(s);
     float sx = 0, sy = 0, sw = (float)s->buf_w, sh = (float)s->buf_h;
     int dw, dh;
@@ -3082,6 +3245,7 @@ static struct surface *ahb_layer_only_candidate(int scene_w, int scene_h) {
     int w = 0, h = 0, reason = 0;
     if (wl_list_empty(&g_toplevels)) return NULL;
     s = wl_container_of(g_toplevels.prev, s, toplevel_link);
+    if (s->acquire_unwaited && !s->redraw_pending) { g_unwaited_omitted = s; return NULL; }
     if (!s->dmabuf_buf) reason = 1;
     else if (s->dmabuf_buf->img) reason = 2;
     else if (!ahb_swapchain_has_ahb(s->dmabuf_buf)) reason = 3;
@@ -3473,6 +3637,7 @@ static int on_pictures_finished(int fd, uint32_t mask, void *data) {
 }
 
 static void render_scene(int64_t scene_clock_ns) {
+    /* Pending producer buffers are omitted by add_surface; unrelated surfaces keep rendering. */
     sc_layer_begin_scene();
     vkp_framegen_pace();
     scene_set_due(scene_clock_ns);
@@ -3504,6 +3669,7 @@ static void render_scene(int64_t scene_clock_ns) {
     g_hud_fresh = 0;
     g_hdr_unimported = NULL;
     wl_list_for_each(s, &g_surfaces, link) s->drawn = 0;
+    g_unwaited_omitted = NULL;
     scene_size(&w, &h);
     if (w != g_scene_w || h != g_scene_h) {
         if (g_desktop) droiddeck_log("desktop", "size %dx%d", w, h);
@@ -3607,11 +3773,12 @@ static void render_scene(int64_t scene_clock_ns) {
     const int fg_layer = framegen && !g_mirror_capture && hdr_route == 0 &&
                          (vkp_framegen_queues() || framegen_fits_layer());
     g_framegen_layer = fg_layer;
-    /* Linear with the ZeroFG pacer: composed through a plain copy, so the pacer times the game's frames too. */
-    const int fg_linear = fg_layer && !fx_on && vkp_effects_linear_pass() && vkp_framegen_pacer_needs_pass();
-    const int fx_pass = fx_on || fg_linear;
     int li = (g_zero_copy && !g_mirror_capture && (!framegen || fg_layer) && !bfi && !cardboard && !cursor_on) ? layer_candidate(&dl, w, h) : -1;
+    /* Only force the linear pass for a candidate that can consume the composed route. */
     int over = li >= 0 ? dl.n - 1 - li : 0;
+    const int fg_linear = fg_layer && li >= 0 && !fx_on && over == 0 &&
+                          vkp_effects_linear_pass() && vkp_framegen_pacer_needs_pass();
+    const int fx_pass = fx_on || fg_linear;
     const int fx_blocks = (li >= 0 && fx_pass && over > 0);
     if (fx_blocks) { li = -1; over = 0; }
     const int ov_blocks = (li >= 0 && over > 0 && !fx_blocks && !sc_layer_overlay_affordable());
@@ -3684,7 +3851,7 @@ static void render_scene(int64_t scene_clock_ns) {
                 note_zero_copy_fallback(ls, ls->dmabuf_buf, ZERO_COPY_AHB_PRESENT_FAILED, w, h, r);
         }
         /* A copy that was chosen waits for the game's fence on the GPU. */
-        if ((r == 0 || copy_chosen) && !fg_pass) g_zero_copy_shown = ls;
+        if (r == 0 && !copy_chosen && (!fg_pass || generated < 0)) g_zero_copy_shown = ls;
         else settle_unwaited();
         int ov = 0, ov_done = 0;
         /* At half refresh an independently latched copy can alternate between one
@@ -3696,14 +3863,19 @@ static void render_scene(int64_t scene_clock_ns) {
         if (fifo_copy) settle_unwaited();
         const int fifo_result = fifo_copy ? vkp_try_fifo_copy(w, h, dl.d, dl.n) : VKP_FIFO_DECLINED;
         if (fifo_copy && fifo_result != 0) ls->copy_cadence = (struct copy_cadence){0};
-        if (!fg_pass && generated >= 0 && r != 0 && li >= 0 && fifo_result == VKP_FIFO_DECLINED) {
+        if (((!fg_pass && generated >= 0) || (fg_pass && generated < 0 && copy_chosen && !fx_on)) &&
+            r != 0 && li >= 0 && fifo_result == VKP_FIFO_DECLINED) {
             if (fx_on) {
                 r = sc_layer_present_pass(&dl.d[li], 1, w, h);
             } else {
                 r = sc_layer_present(dl.d[li].img, copy_chosen ? dd_frame_acquire_fd(&ls->frame_acquire) : -1, w, h, ld,
                                      ls ? droiddeck_surface_color(ls) : NULL,
                                      over == 1 ? &dl.d[li + 1] : NULL, &ov);
-                if (copy_chosen && r == 0 && sc_layer_copy_ns() >= 0) ahb_swapchain_copied(sc_layer_copy_ns());
+                if (copy_chosen && r == 0) {
+                    const int64_t copy_ns = sc_layer_copy_ns();
+                    if (copy_ns >= 0) ahb_swapchain_copied(copy_ns);
+                    else r = -1;
+                }
                 ov_done = 1;
             }
         }
@@ -3746,6 +3918,7 @@ static void render_scene(int64_t scene_clock_ns) {
     watch_queued_frames();
     if (hdr_copy && rendered && droiddeck_color_hdr_open()) hdr_count_copied(&dl, hdr_copy);
     if (rendered) {
+        wl_list_for_each(s, &g_surfaces, link) s->redraw_pending = 0;
         int64_t t = presented_ns(t_scene);
         g_stat_frames++;
         if (g_hud_new) {
@@ -3754,11 +3927,19 @@ static void render_scene(int64_t scene_clock_ns) {
         }
         wl_list_for_each(s, &g_surfaces, link) {
             if (s->drawn) feedback_present_all(&s->feedback, t);
-            else g_pace.undrawn += feedback_discard_all(&s->feedback);
+            else if (!s->acquire_unwaited && !s->redraw_pending)
+                g_pace.undrawn += feedback_discard_all(&s->feedback);
         }
         fire_all_frames();
     } else {
         pace_without_output();
+        wl_list_for_each(s, &g_surfaces, link) {
+            if (s->redraw_pending) {
+                /* Keep the readiness-triggered redraw dirty until output succeeds. */
+                g_dirty = 1;
+                break;
+            }
+        }
         if (!g_frame_timer)
             g_frame_timer = wl_event_loop_add_timer(wl_display_get_event_loop(g_display),
                                                     on_frame_timer, NULL);
@@ -4066,8 +4247,15 @@ static struct seat_keyboard *keyboard_for(struct wl_client *client) {
 static struct surface *toplevel_at(double x, double y) {
     struct surface *s;
     wl_list_for_each_reverse(s, &g_toplevels, toplevel_link) {
-        int w, h, sx = s->placed ? s->x : 0, sy = s->placed ? s->y : 0;
-        surface_size(s, &w, &h);
+        int w, h, sx, sy;
+        if (s->acquire_unwaited && s->acquire_display_geometry_valid) {
+            sx = s->acquire_display_x; sy = s->acquire_display_y;
+            w = s->acquire_display_w; h = s->acquire_display_h;
+        } else {
+            sx = s->placed ? s->x : 0; sy = s->placed ? s->y : 0;
+            surface_size(s, &w, &h);
+        }
+        /* Keep routing aligned with the last displayed geometry while the new buffer is unfinished. */
         if (x >= sx && y >= sy && x < sx + w && y < sy + h) return s;
     }
     return NULL;
@@ -4869,8 +5057,9 @@ static void touch_cancel_surface(struct surface *surface) {
 static struct surface *touch_target_at(double x, double y) {
     struct surface *target = toplevel_at(x, y);
     if (target) return target;
-    if (g_desktop) return g_desktop;
-    return g_grab ? g_grab : g_key_target;
+    if (g_desktop && g_desktop != g_unwaited_omitted) return g_desktop;
+    if (g_grab && g_grab != g_unwaited_omitted) return g_grab;
+    return g_key_target != g_unwaited_omitted ? g_key_target : NULL;
 }
 
 static pthread_mutex_t g_query_lock = PTHREAD_MUTEX_INITIALIZER;
