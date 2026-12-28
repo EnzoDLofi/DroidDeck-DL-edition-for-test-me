@@ -2368,8 +2368,10 @@ object ComponentsManager {
         }?.toList().orEmpty()
     }
 
-    internal fun ensureForcedPackages(context: Context, rejected: Set<String>): String? =
-        ensureForcedPackages(context, rejected, pinnedAutoDxvk(context, rejected))
+    internal fun ensureForcedPackages(context: Context, rejected: Set<String>): String? {
+        if (ComponentUpdater.hasPendingDxvkRestore(context)) return null
+        return ensureForcedPackages(context, rejected, pinnedAutoDxvk(context, rejected))
+    }
 
     internal fun ensureForcedPackages(context: Context, rejected: Set<String>, pinnedAutoFile: String?): String? {
         if (ComponentUpdater.hasPendingDxvkRestore(context)) return null
