@@ -11,6 +11,9 @@ import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / "linuxfs/overlay/usr/local/bin/droiddeck-steam-x64"
 SOURCE = SCRIPT.read_text()
+UPDATER = SCRIPT.with_name("droiddeck-fex-update")
+UPDATER_SOURCE = UPDATER.read_text()
+GITHUB_SOURCES = re.search(r"^github_sources\(\) \{\n.*?^\}", UPDATER_SOURCE, re.M | re.S).group()
 ROOTFS_SETUP = re.search(r"^x64_prepare_rootfs\(\) \{\n.*?^\}", SOURCE, re.M | re.S).group()
 CLIENT_PARTS = re.search(r"^x64_client_parts\(\) \{\n.*?^\}", SOURCE, re.M | re.S).group()
 CLIENT_INSTALL = re.search(r"^x64_install_client\(\) \(\n.*?^\)", SOURCE, re.M | re.S).group()
@@ -32,6 +35,9 @@ class SteamX64SetupTest(unittest.TestCase):
 
     def prepare(self, unpack_status, download=False):
         helpers = """
+BACKUPS=${DD_BACKUP_FILES:-}
+[ -n "$BACKUPS" ] || BACKUPS="https://gitlab.com/api/v4/projects/droiddeck%2F{repo}/packages/generic/release-files/"
+GITHUB_MIRRORS="https://gh-proxy.com https://gh-proxy.org https://ghproxy.net https://ghfast.top"
 step() { echo "$*"; }
 x64_fetch() {
     test "$DOWNLOAD" = 1 || return 1
@@ -48,7 +54,7 @@ unsquashfs() {
         env = dict(os.environ, X64_HOME=str(self.home), ROOTFS=str(self.rootfs), LOG=str(self.log),
                    ROOTFS_URL="unused", ROOTFS_SHA256=hashlib.sha256(self.image).hexdigest(),
                    UNPACK_STATUS=str(unpack_status), DOWNLOAD=str(int(download)), IMAGE=self.image.decode())
-        script = helpers + ROOTFS_SETUP.replace("/usr/local/bin/unsquashfs", "unsquashfs")
+        script = helpers + GITHUB_SOURCES + "\n" + ROOTFS_SETUP.replace("/usr/local/bin/unsquashfs", "unsquashfs")
         return subprocess.run(["bash", "-eu", "-c", script + "\nx64_prepare_rootfs"], env=env,
                               capture_output=True, text=True, timeout=10)
 
