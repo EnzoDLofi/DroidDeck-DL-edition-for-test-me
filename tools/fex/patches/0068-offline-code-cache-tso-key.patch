@@ -1,0 +1,56 @@
+From: DroidDeck <noreply@droiddeck>
+Subject: [PATCH] FEX: key offline code caches by TSO configuration
+
+A shared FEXServer may outlive a game and compile code maps using the
+server's environment. Include the TSO setting in the cache key used by
+the runtime loader, server freshness checks, and offline compiler so
+a cache generated with TSO disabled cannot be loaded by a TSO-enabled
+process. A mismatched shared-server configuration becomes a cache miss
+instead of accepting code generated for the wrong TSO mode.
+
+---
+ Source/Tools/FEXServer/ProcessPipe.cpp                | 3 ++-
+ Source/Tools/FEXOfflineCompiler/Main.cpp              | 7 ++++---
+ Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.h | 3 ++-
+ 3 files changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/Source/Tools/FEXServer/ProcessPipe.cpp b/Source/Tools/FEXServer/ProcessPipe.cpp
+--- a/Source/Tools/FEXServer/ProcessPipe.cpp
++++ b/Source/Tools/FEXServer/ProcessPipe.cpp
+@@ -618,4 +618,5 @@
+       auto GetCacheFilename = [](const FEXCore::ExecutableFileInfo& FileId) {
++        FEX_CONFIG_OPT(TSOEnabled, TSOENABLED);
+         return fmt::format("{}cache/{}-{:016x}", FEX::Config::GetCacheDirectory(), FEXCore::CodeMap::GetBaseFilename(FileId, false),
+-                           0 /* TODO: Use unique cache id */);
++                           TSOEnabled() ? 1 : 0);
+       };
+diff --git a/Source/Tools/FEXOfflineCompiler/Main.cpp b/Source/Tools/FEXOfflineCompiler/Main.cpp
+--- a/Source/Tools/FEXOfflineCompiler/Main.cpp
++++ b/Source/Tools/FEXOfflineCompiler/Main.cpp
+@@ -614,2 +614,3 @@
+   auto NumBlocks = Data.at(ProgramName).size();
+-  auto GeneratedCache = GenerateSingleCache(ProgramName, 0 /* TODO: Config id */, Data.at(ProgramName), OutDir);
++  FEX_CONFIG_OPT(TSOEnabled, TSOENABLED);
++  auto GeneratedCache = GenerateSingleCache(ProgramName, TSOEnabled() ? 1 : 0, Data.at(ProgramName), OutDir);
+@@ -791,4 +791,4 @@
+-    // TODO: Compute the cache config id from the active FEX configuration
+-    uint64_t CodeCacheConfigId = 0;
++    FEX_CONFIG_OPT(TSOEnabled, TSOENABLED);
++    uint64_t CodeCacheConfigId = TSOEnabled() ? 1 : 0;
+ 
+     auto GetCacheFilename = [&](const FEXCore::ExecutableFileInfo& File) {
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.h b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.h
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.h
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.h
+@@ -328,7 +328,8 @@
+ 
+   VMATracking::VMATracking VMATracking;
+ 
+-  const uint64_t CodeCacheConfigId = 0; // TODO: Make unique to active configuration
++  FEX_CONFIG_OPT(TSOEnabled, TSOENABLED);
++  const uint64_t CodeCacheConfigId = TSOEnabled() ? 1 : 0;
+ 
+   uint64_t read_ldt(FEXCore::Core::CpuStateFrame* Frame, void* ptr, unsigned long bytecount);
+   uint64_t write_ldt(FEXCore::Core::CpuStateFrame* Frame, void* ptr, unsigned long bytecount, bool legacy);
+-- 
+2.43.0
