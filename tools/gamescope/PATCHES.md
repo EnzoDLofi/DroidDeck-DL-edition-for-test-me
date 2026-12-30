@@ -734,3 +734,50 @@ On an AYN Thor the app's graphics memory was 212 MB with the menu open and 149 M
 of it from this patch. On a RedMagic 12 Pro with a 30 fps game it went from 155 back to the 79 MB from before the menu.
 Hosts that release buffers before scanout composite nearly every frame of a 60 fps game (0148, 0157), so the set stays
 in use for those.
+## 0163 Wayland backend: SDR frames are encoded for the colours they are shown in
+
+The app reports BT.2020 as its display's colours on every screen that can show HDR, with HDR on or off. The Wayland
+backend took that as the encoding of its SDR output as well, but an SDR output image is shown as sRGB, like a client's
+own buffer. A composited SDR frame was therefore pale and one that went straight to the display was not, so the picture
+changed with every notification, menu or drawn cursor. SDR output is now encoded for sRGB. HDR output is unchanged.
+
+Steam's colour slider sends a gamut wideness of 0.5 when nobody has touched it. For an sRGB output upstream reads that as
+half way to more vivid colours, which again differs from a frame shown directly. In this backend up to 0.5 now means no
+change and the range above it covers the whole effect. A colour setting that does change the picture (wideness above 0.5,
+night mode, a virtual white point, a look, a lookup table override) composites every SDR frame, since a buffer that goes
+straight to the display cannot carry it.
+
+A chart of known colours in a composited frame on an HDR-capable screen, with Steam's default setting:
+
+| Colour | Upstream | With the patch |
+| --- | --- | --- |
+| 200, 50, 50 | 184, 66, 54 | 200, 50, 50 |
+
+Upstream master (7b1e43e, not in the 3.16.29 this build is pinned to) treats SDR frames on the Wayland backend as native
+colours (`src/steamcompmgr.cpp:388-394`): it forces the wideness to -1, which stands for no change on a wide and on a
+normal screen. Taking that over instead would leave two gaps. Steam's colour slider would never do anything, and HDR
+content shown without HDR output would still be encoded for the display's BT.2020, because `GetNativeColorimetry` in
+`src/Backends/WaylandBackend.cpp` still returns those colours for SDR output. The rule for 0.5 differs from upstream's
+scale (`buildSDRColorimetry` in `src/color_helpers.cpp`) on screens without HDR as well: they also show a client's own
+buffer unchanged, so the default has to mean no change there too.
+
+`tools/gamescope/tests/unconverted-frames.cpp` checks both rules.
+
+## 0164 steamcompmgr: Steam's default white point changes nothing
+
+Steam sets `GAMESCOPE_DISPLAY_VIRTUAL_WHITE` to D65 when the user has chosen no white point. 0163 took any white point
+as a colour change, so every SDR frame was composited and no game's buffer went to the display directly. D65 is the
+white of the sRGB output, so the adaptation to it does nothing. A white point now counts only when it differs from D65.
+`tools/gamescope/tests/unconverted-frames.cpp` checks the rule.
+
+## 0165 Wayland backend: a smaller game is composited at its own size
+
+Where a frame is composited only so that the game gets its buffer back (0148, 0157) and the picture is one opaque SDR
+layer scaled up to exactly the whole output with the linear filter, the composite is now made at the game's size and the
+host scales it, as it would the game's own buffer. Frames with an overlay, a drawn cursor, another filter or the integer
+scaler, a colour change, HDR or a rotated output are composited at the output's size as before. The smaller images are
+a set of four, given back ten seconds after their last use; the output-sized set is given back the same way while the
+smaller one is in use (0162). When the host still holds all four, that frame is composited at the output's size.
+
+Measured with a 1280x720 game on a 1920x1080 screen (Adreno 830, 60 fps): GPU load 31.4 to 21.2 percent, no added late
+frames.
