@@ -510,6 +510,12 @@ object SessionPrefs {
         prefs(context).edit().putBoolean("libraryShowUninstalled", show).apply()
     }
 
+    fun libraryShowAndroidGames(context: Context): Boolean = prefs(context).getBoolean("libraryShowAndroidGames", true)
+
+    fun setLibraryShowAndroidGames(context: Context, show: Boolean) {
+        prefs(context).edit().putBoolean("libraryShowAndroidGames", show).apply()
+    }
+
     fun libraryShowNonSteamGames(context: Context): Boolean = prefs(context).getBoolean("libraryShowNonSteamGames", true)
 
     fun setLibraryShowNonSteamGames(context: Context, show: Boolean) {
