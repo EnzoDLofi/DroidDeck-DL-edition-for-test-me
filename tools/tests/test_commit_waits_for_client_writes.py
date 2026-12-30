@@ -421,10 +421,13 @@ int main(void) {
     CHECK(g_unwaited == &surf && surf.acquire_unwaited && surf.acquire_retry_timer &&
           surf.acquire_retry_timer->armed_ms == 100,
           "failed watch registration arms a readiness retry");
+    on_acquire_retry(&surf);
+    CHECK(!surf.acquire_retry_timer && surf.acquire_source_count > 0 && g_unwaited == &surf,
+          "retry reinstalls a fence watch when event-loop resources recover");
     ready[13] = 1;
-    dispatch(1);
-    CHECK(!g_unwaited && !surf.acquire_unwaited && !surf.acquire_retry_timer,
-          "retry observes the signaled fence and recovers the attachment");
+    dispatch(0);
+    CHECK(!g_unwaited && !surf.acquire_unwaited,
+          "the recovered watch exposes the attachment when its fence signals");
 
     ready[13] = 0;
     fail_next_watch = 1;
@@ -433,10 +436,12 @@ int main(void) {
     attach(&bz); commit();
     CHECK(surf.acquire_retry_timer && surf.acquire_unwaited, "never-signaling fence starts bounded retry");
     clock_ns += 50000000LL;
+    fail_next_watch = 1;
     on_acquire_retry(&surf);
     CHECK(surf.acquire_retry_timer && surf.acquire_retry_timer->armed_ms == 50,
           "retry delay is capped by the remaining hold budget");
     clock_ns += 50000000LL;
+    fail_next_watch = 1;
     on_acquire_retry(&surf);
     CHECK(surf.acquire_retry_timer && surf.acquire_retry_timer->armed_ms == 250 &&
           surf.acquire_unwaited && !g_unwaited,
