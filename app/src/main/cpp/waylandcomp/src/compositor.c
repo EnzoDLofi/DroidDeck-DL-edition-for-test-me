@@ -1894,11 +1894,21 @@ static int on_acquire_retry(void *data) {
         return 0;
     }
     if (surface_acquire_ready(s)) return 0;
-    const int64_t elapsed = now_ns() - s->acquire_unwaited_since_ns;
-    if (elapsed >= UNWAITED_BUFFER_LIMIT_NS) {
-        droiddeck_log("compositor", "producer fence watch unavailable for 100 ms; deferring this surface until a new attachment");
+    if (surface_watch_acquire(s) == 0) {
         if (s->acquire_retry_timer) wl_event_source_remove(s->acquire_retry_timer);
         s->acquire_retry_timer = NULL;
+        return 0;
+    }
+
+    const int64_t elapsed = now_ns() - s->acquire_unwaited_since_ns;
+    if (elapsed >= UNWAITED_BUFFER_LIMIT_NS) {
+        if (g_unwaited == s) {
+            droiddeck_log("compositor", "producer fence watch unavailable for 100 ms; deferring this surface while retrying readiness in the background");
+            g_unwaited = NULL;
+            g_unwaited_since_ns = 0;
+        }
+        if (s->acquire_retry_timer)
+            wl_event_source_timer_update(s->acquire_retry_timer, 250);
         return 0;
     }
     if (s->acquire_retry_timer) {
