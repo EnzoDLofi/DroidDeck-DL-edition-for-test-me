@@ -924,6 +924,9 @@ static void direct_after_a_pause(void) {
         }
         assert(direct_gen_hits > hits && created_views > views && layer_pool() == 16);
         engine_on = 0;
+        vkp_framegen_forget_views();
+        for (int g = 0; g < VKP_FG_MAX_GENERATIONS; g++)
+            assert(engine_bound[g] == VK_NULL_HANDLE);
         for (int i = 0; i < 10; i++) {
             frame();
             for (int e = 0; e < 3; e++) { finish(2); sc_layer_queue_pump(0); refresh(); }
@@ -933,6 +936,7 @@ static void direct_after_a_pause(void) {
         layer_refill();
         engine_on = 1;
     }
+    assert(engine_view_reuses > 0);
     in_order();
 }
 
