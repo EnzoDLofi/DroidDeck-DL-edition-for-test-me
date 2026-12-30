@@ -504,9 +504,12 @@ class CommitWaitsForClientWritesTest(unittest.TestCase):
         self.assertIn('acquire_display_geometry_valid', function(source, 'toplevel_at'))
         self.assertIn('if (unwaited && !s->acquire_display_geometry_valid)', apply)
         self.assertNotIn('s->acquire_display_geometry_valid = 0;', function(source, 'surface_acquire_ready'))
-        self.assertIn('if (s->drawn) s->acquire_display_geometry_valid = 0;', scene)
+        self.assertIn('if (s->drawn && !s->acquire_unwaited) s->acquire_display_geometry_valid = 0;', scene)
         for name in ('pointer_input', 'touch_down', 'touch_motion', 'axis_event'):
             self.assertIn('surface_input_origin', function(source, name))
+        ahb_candidate = function(source, 'ahb_layer_only_candidate')
+        self.assertNotIn('acquire_unwaited && !s->redraw_pending', ahb_candidate)
+        self.assertIn('ahb_swapchain_present(ls->dmabuf_buf, ls, w, h, ld)', scene)
         self.assertIn('Pending producer buffers are omitted by add_surface', scene)
         self.assertIn('fg_layer && li >= 0 && !fx_on && over == 0 &&', source)
         self.assertIn('feedback_bound_deferred(s);', commit)
