@@ -150,9 +150,8 @@ void vkp_framegen_set_pacer(int on) {
 static int pacer_wanted(void) { return atomic_load(&g_pacer_on); }
 
 int vkp_framegen_pacer_needs_pass(void) {
-    /* The compositor requests the pass only after selecting a composed layer route. */
-    return pacer_wanted() &&
-        (g_engine_kind == VKP_FG_ENGINE_ZEROFG || g_engine_kind == VKP_FG_ENGINE_DDFG);
+    /* DDFG can pace the direct layer route; don't force an extra linear pass just for its pacer. */
+    return pacer_wanted() && g_engine_kind == VKP_FG_ENGINE_ZEROFG;
 }
 
 void vkp_framegen_pacer_abort(void) {
