@@ -58,10 +58,10 @@ static int wl_list_length(const struct wl_list *l) { int n = 0; for (struct wl_l
     for (pos = wl_container_of((head)->next, pos, member); &pos->member != (head); \
          pos = wl_container_of(pos->member.next, pos, member))
 #define wl_container_of(ptr, sample, member) (__typeof__(sample))((char *)(ptr) - offsetof(__typeof__(*sample), member))
-#define wl_list_for_each_safe(pos, tmp, head, member) \\
-    for (pos = wl_container_of((head)->next, pos, member), \\
-         tmp = wl_container_of(pos->member.next, tmp, member); \\
-         &pos->member != (head); \\
+#define wl_list_for_each_safe(pos, tmp, head, member) \
+    for (pos = wl_container_of((head)->next, pos, member), \
+         tmp = wl_container_of(pos->member.next, tmp, member); \
+         &pos->member != (head); \
          pos = tmp, tmp = wl_container_of(tmp->member.next, tmp, member))
 
 struct dmabuf_buffer { int fd[4]; int n_planes; int ahb; };
