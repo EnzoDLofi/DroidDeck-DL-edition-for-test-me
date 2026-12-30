@@ -502,6 +502,11 @@ class CommitWaitsForClientWritesTest(unittest.TestCase):
         self.assertNotIn('wl_event_source_timer_update(g_fallback_timer, 100);', scene)
         self.assertIn('UNWAITED_BUFFER_LIMIT_NS - elapsed', function(source, 'on_acquire_retry'))
         self.assertIn('acquire_display_geometry_valid', function(source, 'toplevel_at'))
+        self.assertIn('if (unwaited && !s->acquire_display_geometry_valid)', apply)
+        self.assertNotIn('s->acquire_display_geometry_valid = 0;', function(source, 'surface_acquire_ready'))
+        self.assertIn('if (s->drawn) s->acquire_display_geometry_valid = 0;', scene)
+        for name in ('pointer_input', 'touch_down', 'touch_motion', 'axis_event'):
+            self.assertIn('surface_input_origin', function(source, name))
         self.assertIn('Pending producer buffers are omitted by add_surface', scene)
         self.assertIn('fg_layer && li >= 0 && !fx_on && over == 0 &&', source)
         self.assertIn('feedback_bound_deferred(s);', commit)
