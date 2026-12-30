@@ -458,7 +458,11 @@ class CommitWaitsForClientWritesTest(unittest.TestCase):
         hit_test = function(source, 'toplevel_at')
         self.assertIn('acquire_display_geometry_valid', hit_test)
         self.assertNotIn('g_unwaited_omitted', hit_test)
-        functions = '\n'.join(re.search(pattern, source, re.M).group(0) for pattern in,                              (r'^#define COMMIT_WAIT_LIMIT_MS .*$', r'^static struct surface \*g_zero_copy_shown, \*g_unwaited, \*g_unwaited_omitted;$',,                               r'^static int64_t g_unwaited_since_ns;$',,                               r'^#define UNWAITED_BUFFER_LIMIT_NS .*$', r'^static struct wl_event_source \*g_fallback_timer;$')) + '\n' + '\n'.join(,            function(source, name) for name in
+        functions = '\n'.join(re.search(pattern, source, re.M).group(0) for pattern in
+                              (r'^#define COMMIT_WAIT_LIMIT_MS .*$', r'^static struct surface \\*g_zero_copy_shown, \\*g_unwaited, \\*g_unwaited_omitted;$',
+                               r'^static int64_t g_unwaited_since_ns;$',
+                               r'^#define UNWAITED_BUFFER_LIMIT_NS .*$', r'^static struct wl_event_source \\*g_fallback_timer;$')) + '\n' + '\n'.join(
+            function(source, name) for name in
         probe = (HARNESS
                  .replace('SUB_POS_STRUCT', block(source, 'struct sub_pos_update {'))
                  .replace('STATE_STRUCT', block(source, 'struct surface_state {'))
