@@ -8,7 +8,9 @@ This uses FEX's `EnableCodeCachingWIP` option. It is separate from FEX's normal 
 
 This is not a static whole-game precompile before first launch. The first run still performs normal JIT work while collecting code, and may incur extra work. A later run may benefit from cached translations. Cache hits and performance depend on the workload and FEX version.
 
-The feature remains off by default. Cache filenames distinguish TSO enabled from TSO disabled, preventing a cache compiled in one mode from being loaded in the other. If the shared FEXServer was started with a different TSO setting, this can cause a cache miss rather than loading incompatible code. Lazy code-cache loading and code-cache validation are not enabled by this change.
+The feature remains off by default. The pinned FEX-2612.1 sources still contain TODOs for a unique code-cache configuration ID in `FEXServer/ProcessPipe.cpp`, `FEXOfflineCompiler/Main.cpp`, and `LinuxSyscalls/Syscalls.h`. DroidDeck's FEX patch replaces the fixed ID with `TSOEnabled() ? 1 : 0` in the server's cache lookup/freshness checks, offline compiler output naming, and runtime loader. This makes mismatched server/game TSO settings use different cache filenames, resulting in a cache miss instead of loading code compiled under the other TSO mode.
+
+This key intentionally distinguishes TSO modes for code caches regardless of whether `EnableCodeCachingWIP` is enabled; existing cache files using the old fixed ID may be missed and regenerated. TSO is the only configuration dimension included by this patch, not a complete FEX configuration fingerprint. Lazy code-cache loading and code-cache validation are not enabled by this change.
 
 ## Enable for one game
 
@@ -24,4 +26,4 @@ Try it on one game first and compare cold and subsequent launches. Keep the opti
 
 ## Packaging and validation
 
-The FEX build now verifies that `FEX`, `FEXServer`, and `FEXOfflineCompiler` are all present after installation, so an artifact cannot silently omit the offline compiler. Unit tests cover default-off behavior, opt-in, explicit opt-out, and removal of the launcher-only variable.
+The FEX build verifies that `FEX`, `FEXServer`, and `FEXOfflineCompiler` are all present after installation, and the updater checks that their required dynamic libraries resolve. Unit tests cover default-off behavior, opt-in, explicit opt-out, and removal of the launcher-only variable.
