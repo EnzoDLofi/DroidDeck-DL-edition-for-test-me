@@ -1698,7 +1698,7 @@ static void surface_state_apply(struct surface *s, struct surface_state *st) {
     int unwaited = 0;
     if (attaches) {
         state_unfinished_fd(s, st, &unwaited);
-        if (unwaited) {
+        if (unwaited && !s->acquire_display_geometry_valid) {
             int old_w, old_h;
             surface_size(s, &old_w, &old_h);
             s->acquire_display_geometry_valid = 1;
@@ -1706,8 +1706,6 @@ static void surface_state_apply(struct surface *s, struct surface_state *st) {
             s->acquire_display_y = s->placed ? s->y : 0;
             s->acquire_display_w = old_w;
             s->acquire_display_h = old_h;
-        } else {
-            s->acquire_display_geometry_valid = 0;
         }
         surface_unwatch_acquire(s);
         s->acquire_unwaited = 0;
@@ -1840,7 +1838,6 @@ static int surface_acquire_ready(struct surface *s) {
     }
     surface_unwatch_acquire(s);
     s->acquire_unwaited = 0;
-    s->acquire_display_geometry_valid = 0;
     s->redraw_pending = 1;
     s->acquire_unwaited_since_ns = 0;
     if (g_unwaited == s) {
@@ -3918,7 +3915,10 @@ static void render_scene(int64_t scene_clock_ns) {
     watch_queued_frames();
     if (hdr_copy && rendered && droiddeck_color_hdr_open()) hdr_count_copied(&dl, hdr_copy);
     if (rendered) {
-        wl_list_for_each(s, &g_surfaces, link) s->redraw_pending = 0;
+        wl_list_for_each(s, &g_surfaces, link) {
+            s->redraw_pending = 0;
+            if (s->drawn) s->acquire_display_geometry_valid = 0;
+        }
         int64_t t = presented_ns(t_scene);
         g_stat_frames++;
         if (g_hud_new) {
@@ -4244,15 +4244,24 @@ static struct seat_keyboard *keyboard_for(struct wl_client *client) {
     for (int _i = 0; _i < g_ntouches; _i++) \
         if (((st) = &g_touches[_i]), wl_resource_get_client((st)->touch) == (client))
 
+static void surface_input_origin(const struct surface *s, int *x, int *y) {
+    if (s->acquire_display_geometry_valid) {
+        *x = s->acquire_display_x;
+        *y = s->acquire_display_y;
+    } else {
+        *x = s->placed ? s->x : 0;
+        *y = s->placed ? s->y : 0;
+    }
+}
+
 static struct surface *toplevel_at(double x, double y) {
     struct surface *s;
     wl_list_for_each_reverse(s, &g_toplevels, toplevel_link) {
         int w, h, sx, sy;
-        if (s->acquire_unwaited && s->acquire_display_geometry_valid) {
-            sx = s->acquire_display_x; sy = s->acquire_display_y;
+        surface_input_origin(s, &sx, &sy);
+        if (s->acquire_display_geometry_valid) {
             w = s->acquire_display_w; h = s->acquire_display_h;
         } else {
-            sx = s->placed ? s->x : 0; sy = s->placed ? s->y : 0;
             surface_size(s, &w, &h);
         }
         /* Keep routing aligned with the last displayed geometry while the new buffer is unfinished. */
@@ -4894,7 +4903,7 @@ static void pointer_input(double x, double y, int relative, uint32_t button, int
     struct seat_pointer *sp;
     if (!pointer_for(client)) return;
     int tx = 0, ty = 0;
-    if (target != g_desktop && target->placed) { tx = target->x; ty = target->y; }
+    if (target != g_desktop) surface_input_origin(target, &tx, &ty);
     wl_fixed_t fx = wl_fixed_from_double(g_ptr_x - tx), fy = wl_fixed_from_double(g_ptr_y - ty);
     uint32_t t = now_ms();
 
@@ -5153,7 +5162,7 @@ static void touch_down(int id, double x, double y) {
         return;
     }
     int tx = 0, ty = 0;
-    if (target != g_desktop && target->placed) { tx = target->x; ty = target->y; }
+    if (target != g_desktop) surface_input_origin(target, &tx, &ty);
     wl_fixed_t fx = wl_fixed_from_double(x - tx), fy = wl_fixed_from_double(y - ty);
     int sent = 0;
     for_each_touch_of(client, st) {
@@ -5179,7 +5188,7 @@ static void touch_motion(int id, double x, double y) {
     }
     struct wl_client *client = wl_resource_get_client(target->resource);
     int tx = 0, ty = 0;
-    if (target != g_desktop && target->placed) { tx = target->x; ty = target->y; }
+    if (target != g_desktop) surface_input_origin(target, &tx, &ty);
     wl_fixed_t fx = wl_fixed_from_double(x - tx), fy = wl_fixed_from_double(y - ty);
     struct seat_touch *st;
     for_each_touch_of(client, st)
@@ -5352,7 +5361,7 @@ static void axis_event(int vertical120, int horizontal120, int finger) {
     struct seat_pointer *sp;
     if (!pointer_for(client)) return;
     int tx = 0, ty = 0;
-    if (target != g_desktop && target->placed) { tx = target->x; ty = target->y; }
+    if (target != g_desktop) surface_input_origin(target, &tx, &ty);
     uint32_t t = now_ms();
     pointer_focus(target->resource, wl_fixed_from_double(g_ptr_x - tx), wl_fixed_from_double(g_ptr_y - ty));
     for_each_pointer_of(client, sp) {
