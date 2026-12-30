@@ -22,7 +22,7 @@ diff --git a/Source/Tools/FEXServer/ProcessPipe.cpp b/Source/Tools/FEXServer/Pro
 +        FEX_CONFIG_OPT(TSOEnabled, TSOENABLED);
          return fmt::format("{}cache/{}-{:016x}", FEX::Config::GetCacheDirectory(), FEXCore::CodeMap::GetBaseFilename(FileId, false),
 -                           0 /* TODO: Use unique cache id */);
-+                           TSOEnabled() ? 1 : 0);
++                           TSOEnabled() ? 1 : 2);
        };
 diff --git a/Source/Tools/FEXOfflineCompiler/Main.cpp b/Source/Tools/FEXOfflineCompiler/Main.cpp
 --- a/Source/Tools/FEXOfflineCompiler/Main.cpp
@@ -31,12 +31,12 @@ diff --git a/Source/Tools/FEXOfflineCompiler/Main.cpp b/Source/Tools/FEXOfflineC
    auto NumBlocks = Data.at(ProgramName).size();
 -  auto GeneratedCache = GenerateSingleCache(ProgramName, 0 /* TODO: Config id */, Data.at(ProgramName), OutDir);
 +  FEX_CONFIG_OPT(TSOEnabled, TSOENABLED);
-+  auto GeneratedCache = GenerateSingleCache(ProgramName, TSOEnabled() ? 1 : 0, Data.at(ProgramName), OutDir);
++  auto GeneratedCache = GenerateSingleCache(ProgramName, TSOEnabled() ? 1 : 2, Data.at(ProgramName), OutDir);
 @@ -791,4 +791,4 @@
 -    // TODO: Compute the cache config id from the active FEX configuration
 -    uint64_t CodeCacheConfigId = 0;
 +    FEX_CONFIG_OPT(TSOEnabled, TSOENABLED);
-+    uint64_t CodeCacheConfigId = TSOEnabled() ? 1 : 0;
++    uint64_t CodeCacheConfigId = TSOEnabled() ? 1 : 2;
  
      auto GetCacheFilename = [&](const FEXCore::ExecutableFileInfo& File) {
 diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.h b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.h
@@ -48,7 +48,7 @@ diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.h b/Source/Tools
  
 -  const uint64_t CodeCacheConfigId = 0; // TODO: Make unique to active configuration
 +  FEX_CONFIG_OPT(TSOEnabled, TSOENABLED);
-+  const uint64_t CodeCacheConfigId = TSOEnabled() ? 1 : 0;
++  const uint64_t CodeCacheConfigId = TSOEnabled() ? 1 : 2;
  
    uint64_t read_ldt(FEXCore::Core::CpuStateFrame* Frame, void* ptr, unsigned long bytecount);
    uint64_t write_ldt(FEXCore::Core::CpuStateFrame* Frame, void* ptr, unsigned long bytecount, bool legacy);
