@@ -438,10 +438,13 @@ int main(void) {
           "retry delay is capped by the remaining hold budget");
     clock_ns += 50000000LL;
     on_acquire_retry(&surf);
-    CHECK(!surf.acquire_retry_timer && surf.acquire_unwaited && g_unwaited == &surf,
-          "never-signaling fence is deferred after the bounded retry budget");
+    CHECK(surf.acquire_retry_timer && surf.acquire_retry_timer->armed_ms == 250 &&
+          surf.acquire_unwaited && !g_unwaited,
+          "after the bounded hold, a deferred surface keeps a background recovery retry");
     ready[13] = 1;
-    CHECK(surf.acquire_unwaited, "a deferred surface is not sampled after a late signal without a watch");
+    dispatch(1);
+    CHECK(!surf.acquire_unwaited && !surf.acquire_retry_timer && surf.redraw_pending,
+          "a deferred fence recovers without a new attachment");
 
     puts("PASS");
     return 0;
