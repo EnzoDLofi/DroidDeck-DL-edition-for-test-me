@@ -19,6 +19,7 @@ void layer_setup(void);
 void ordinary_targets(void);
 int layer_time_asked(int last_of_group);
 int layer_pool(void);
+void layer_refill(void);
 void layer_blittable(int yes);
 void layer_storage_ok(int yes);
 void layer_enable_t2_alloc(int on);
@@ -262,6 +263,12 @@ void layer_setup(void) {
     }
 }
 int layer_pool(void) { return layer_of(SC_LAYER_GAME)->pool_n; }
+void layer_refill(void) {
+    struct layer *l = layer_of(SC_LAYER_GAME);
+    pthread_mutex_lock(&g_lock);
+    l->pool_n = POOL_MAX;
+    pthread_mutex_unlock(&g_lock);
+}
 void layer_blittable(int yes) {
     for (int i = 0; i < POOL_MAX; i++) test_blittable(layer_of(SC_LAYER_GAME)->slots[i].img, yes);
 }
@@ -314,6 +321,8 @@ static int blocked, idles, exports, fail_export, fail_submit, fail_idle, fail_en
 static int frozen;                            /* nothing may be recorded or submitted any more */
 static int tags[IMAGES], last_use[IMAGES];    /* what an image holds, and the submission that used it last */
 static int layer_blits, scene_blits, created_views, destroyed_views;
+static VkImageView engine_bound[VKP_FG_MAX_GENERATIONS];
+static unsigned engine_view_reuses;
 static struct { uintptr_t cmd; uintptr_t image; } uses[64];
 static int nuses;
 static uintptr_t history_cmd;                 /* the pass that copies a queued frame into the engine's pictures */
@@ -569,6 +578,12 @@ int vkp_framegen_queue_peek(int make_room, int *w, int *h, int *ngen) {
     return 1;
 }
 int vkp_framegen_run(VkCommandBuffer c, VkImage s, VkImageView v, int w, int h, VkFormat f, VkImage gens[VKP_FG_MAX_GENERATIONS]) {
+    (void)v;
+    for (int g = 0; g < generations; g++) {
+        const VkImageView target = (VkImageView)(uintptr_t)(RING + g);
+        if (engine_bound[g] == target) engine_view_reuses++;
+        engine_bound[g] = target;
+    }
     const int direct = !engine_on || (direct_every && frame_number % direct_every == 0);
     if (direct_compose_on && (uintptr_t)s == (uintptr_t)(PICTURE + (frame_number % 6))) direct_compose_hits++;
     tags[SCENE] = frame_number * 10 + 9;
