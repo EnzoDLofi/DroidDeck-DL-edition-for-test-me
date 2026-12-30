@@ -170,6 +170,90 @@ class ArchitectureTest(FexTestCase):
         self.assertTrue(FEX["needs_fex"](str(game / "bin/game.x86_64")))
         self.assertFalse(FEX["needs_fex"](str(game / "bin/game.arm64")))
 
+    def test_a_scripts_game_data_is_opened_only_when_no_program_was_found(self):
+        game = self.tmp / "game"
+        script = self.write(game / "start.sh", "#!/bin/bash\n")
+        data = [self.write(game / ("data/part%d.vpk" % i), "x" * 64) for i in range(5)]
+        self.write(game / "bin/engine.so.1.2", elf(62), 0o755)
+        opened = []
+        real = FEX["elf_arch"]
+        with mock.patch.dict(G, {"elf_arch": lambda path, unread=None: opened.append(str(path)) or real(path, unread)}):
+            self.assertTrue(FEX["needs_fex"](str(script)))
+        self.assertFalse({str(path) for path in data} & set(opened))
+        (game / "bin/engine.so.1.2").unlink()
+        self.write(data[0], elf(62), 0o755)
+        self.assertTrue(FEX["needs_fex"](str(script)))
+
+    def test_an_arm_program_counts_whatever_its_name(self):
+        game = self.tmp / "game"
+        script = self.write(game / "start.sh", "#!/bin/bash\n")
+        self.write(game / "helper", elf(62), 0o755)
+        self.assertTrue(FEX["needs_fex"](str(script)))
+        self.write(game / "Game.release", elf(183), 0o755)
+        self.assertFalse(FEX["needs_fex"](str(script)))
+
+    def test_a_folder_is_looked_through_once_per_installed_build(self):
+        manifest = self.steam / "steamapps/appmanifest_620.acf"
+        script = self.write(self.steam / "steamapps/common/Portal 2/portal2.sh", "#!/bin/bash\n")
+        program = self.write(script.parent / "portal2_linux", elf(62), 0o755)
+        compat, state = runpy.run_path(str(BIN / "steam-compatibility")), self.tmp / "compat"
+        state.mkdir()
+
+        def installed(flags, build, updated=1):
+            manifest.write_text('"AppState"\n{\n\t"StateFlags"\t"%d"\n\t"buildid"\t"%d"\n\t"LastUpdated"\t"%d"\n}\n'
+                                % (flags, build, updated))
+
+        def needed():
+            return compat["installed_build_needs_fex"](str(manifest), [str(script)], str(state))
+        installed(4, 1)
+        self.assertTrue(needed())
+        self.write(program, elf(183), 0o755)
+        self.assertTrue(needed())
+        installed(4, 2)
+        self.assertFalse(needed())
+        installed(4, 2, 7)
+        self.write(program, elf(62), 0o755)
+        self.assertTrue(needed())
+        self.write(program, elf(183), 0o755)
+        installed(4, 2)
+        self.assertFalse(needed())
+        installed(1026, 2)
+        self.write(program, elf(62), 0o755)
+        self.assertTrue(needed())
+        installed(4, 2)
+        self.assertFalse(needed())
+
+    def test_an_answer_is_kept_only_when_every_file_could_be_read(self):
+        manifest = self.write(self.steam / "steamapps/appmanifest_620.acf",
+                              '"AppState" { "StateFlags" "4" "buildid" "1" "LastUpdated" "1" }')
+        script = self.write(self.steam / "steamapps/common/Portal 2/portal2.sh", "#!/bin/bash")
+        self.write(script.parent / "helper", elf(183), 0o755)
+        self.write(script.parent / "portal2_linux", elf(62), 0o755)
+        (script.parent / "gone").symlink_to("nowhere")
+        compat, state = runpy.run_path(str(BIN / "steam-compatibility")), self.tmp / "compat"
+        state.mkdir()
+
+        def needed():
+            return compat["installed_build_needs_fex"](str(manifest), [str(script)], str(state))
+        real = open
+
+        def failing(path, *args, **kwargs):
+            if str(path).endswith("/helper"):
+                raise error
+            return real(path, *args, **kwargs)
+        for error in (OSError(5, "Input/output error"), FileNotFoundError(2, "No such file or directory")):
+            with mock.patch("builtins.open", failing):
+                self.assertTrue(needed())
+            self.assertFalse((state / "needs-fex.json").exists())
+        self.assertFalse(needed())
+        self.assertTrue((state / "needs-fex.json").exists())
+        (state / "needs-fex.json").unlink()
+
+        def full(path, value):
+            raise OSError(28, "No space left on device")
+        with mock.patch.dict(compat["installed_build_needs_fex"].__globals__, {"write_json": full}):
+            self.assertFalse(needed())
+
     def test_the_scan_stops_at_its_depth(self):
         game = self.tmp / "deep"
         self.write(game / "a/b/c/d/e/game", elf(62), 0o755)
@@ -1309,6 +1393,20 @@ class LaunchTest(FexTestCase):
         self.assertNotIn("LD_PRELOAD", guest)
         self.assertNotIn("FEX_PORTABLE", guest)
 
+    def test_aot_code_caching_is_opt_in_and_private_flag_is_removed(self):
+        guest = FEX["guest_environment"]({"portable": False}, {})
+        self.assertNotIn("FEX_ENABLECODECACHINGWIP", guest)
+
+        guest = FEX["guest_environment"]({"portable": False}, {"DD_FEX_AOT": "1"})
+        self.assertEqual(guest["FEX_ENABLECODECACHINGWIP"], "1")
+        self.assertNotIn("DD_FEX_AOT", guest)
+
+    def test_aot_code_caching_can_be_disabled_per_game(self):
+        guest = FEX["guest_environment"]({"portable": False},
+                                         {"DD_FEX_AOT": "0", "FEX_ENABLECODECACHINGWIP": "1"})
+        self.assertEqual(guest["FEX_ENABLECODECACHINGWIP"], "0")
+        self.assertNotIn("DD_FEX_AOT", guest)
+
     def test_the_server_socket_stays_under_the_runtime_directory(self):
         runtime = self.tmp / "run"
         runtime.mkdir()
@@ -1388,6 +1486,68 @@ class LaunchTest(FexTestCase):
         self.assertEqual(guest["STEAM_COMPAT_DATA_PATH"], prefix)
         self.assertNotEqual(FEX["guest_environment"]({"portable": True}, env)["STEAM_COMPAT_DATA_PATH"], prefix)
         self.assertEqual(FEX["main"](["proton", str(proton)]), 2)
+
+    def test_an_xbox_game_on_x86_64_proton_gets_its_account_step(self):
+        proton = str(self.tmp / "Proton x86-64/proton")
+        command = ["proton", proton, "waitforexitandrun", "/games/Game.exe", "-windowed"]
+        xbox = mock.Mock(return_value=7)
+        healed = mock.Mock()
+        load = runpy.run_path
+
+        def modules(path, *args, **options):
+            return {"launch": helper} if path.endswith("/droiddeck-xbox") else load(path, *args, **options)
+
+        def helper(command, env, runner=(), ready=None):
+            return xbox(command, env, runner, ready)
+
+        def started(env=None, prepare=None):
+            emulated = mock.Mock(return_value=0)
+            with mock.patch.dict(G, {"launch": emulated, "prepare": prepare or mock.Mock(return_value={}),
+                                     "heal_launch_prefix": healed}), mock.patch.dict(os.environ, env or {}), \
+                    mock.patch("runpy.run_path", side_effect=modules):
+                code, said = self.quiet(FEX["main"], command)
+            return code, said, emulated
+
+        code, _, emulated = started()
+        self.assertEqual(code, 7)
+        emulated.assert_not_called()
+        self.assertEqual(xbox.call_args.args[0], command[1:])
+        self.assertEqual(xbox.call_args.args[2], (os.path.join(G["BIN_DIR"], "droiddeck-fex"), "proton"))
+
+        with self.subTest("a failed account step does not run the encrypted program"):
+            xbox.side_effect = RuntimeError("sign in again")
+            code, said, emulated = started()
+            self.assertEqual(code, 1)
+            self.assertIn("sign in again", said)
+            emulated.assert_not_called()
+
+        with self.subTest("nothing is written for the game when the emulator is not ready"):
+            xbox.side_effect = lambda command, env, runner, ready: ready()
+            code, _, emulated = started(prepare=mock.Mock(return_value=None))
+            self.assertEqual(code, 126)
+            healed.assert_not_called()
+            emulated.assert_not_called()
+            started()
+            healed.assert_called_once()
+
+        with self.subTest("other games start as before"):
+            xbox.side_effect = None
+            xbox.return_value = None
+            code, _, emulated = started()
+            self.assertEqual((code, emulated.call_args.args[0]), (0, command[1:]))
+
+        with self.subTest("the prepared game runs under the emulator with the environment it was given"):
+            xbox.reset_mock()
+            code, _, emulated = started({"DROIDDECK_XBOX_ACTIVE": "1", "WINEDLLOVERRIDES": "xgameruntime=n"})
+            self.assertEqual((code, emulated.call_args.args[0]), (0, command[1:]))
+            self.assertEqual(emulated.call_args.args[1]["WINEDLLOVERRIDES"], "xgameruntime=n")
+            xbox.assert_not_called()
+
+        with self.subTest("a helper from an earlier version leaves the launch as it was"):
+            helper = lambda command, env: self.fail("called an earlier helper")
+            code, said, emulated = started()
+            self.assertEqual((code, emulated.call_args.args[0]), (0, command[1:]))
+            self.assertIn("older", said)
 
     def test_native_programs_run_directly(self):
         program = self.write(self.tmp / "native", elf(183), 0o755)
@@ -1698,6 +1858,11 @@ class AppInfoTest(unittest.TestCase):
         self.assertEqual(mapping.get("2147483650", tool), tool)
         self.assertEqual(mapping.get("2147483651", tool), tool)
 
+    def test_a_macos_shortcut_goes_to_machlator_and_the_other_shortcuts_keep_the_default(self):
+        mapping, tool = self.linux_shortcut_mapping(linux=[], mac=["3141378902"], owned=["3141378902", "2147483650", "2147483651"])
+        self.assertEqual(mapping.get("3141378902"), "machlator")
+        self.assertEqual(mapping.get("2147483650", tool), tool)
+
     def test_a_linux_shortcut_goes_to_the_given_linux_tool_in_the_x64_client(self):
         mapping, tool = self.linux_shortcut_mapping(linux=["3141378902"], linux_tool="droiddeck-direct")
         self.assertEqual(mapping.get("3141378902"), "droiddeck-direct")
@@ -1982,6 +2147,26 @@ class GameEnvironmentTest(FexTestCase):
         self.assertEqual(launched["FEX_SMCCHECKS"], "mtrack")
         self.assertEqual(started["FEX_SMCCHECKS"], "none")
 
+    def test_game_environment_applies_live_audio_timing_before_config_overrides(self):
+        game = self.write(self.tmp / "Game/game.exe")
+        launch_dir = self.tmp / "session"
+        launch_dir.mkdir()
+        self.write(launch_dir / "audio-timing.json", json.dumps({
+            "version": 1,
+            "env": {"PULSE_LATENCY_MSEC": "120", "AUDIO_DIRECT_MS": "120"},
+        }))
+        config = self.write(self.tmp / "game-environment.json",
+                            json.dumps({"version": 1, "games": {"42": {"PULSE_LATENCY_MSEC": "80"}}}))
+        proton = ["/tool/proton", "waitforexitandrun", str(game)]
+        with mock.patch.dict(G, {"GAME_ENVIRONMENT": str(config)}), contextlib.redirect_stderr(io.StringIO()):
+            defaulted = G["game_environment"]({"SteamAppId": "99", "DD_LAUNCH_DIR": str(launch_dir)}, proton[2:], proton)
+            overridden = G["game_environment"]({"SteamAppId": "42", "DD_LAUNCH_DIR": str(launch_dir)}, proton[2:], proton)
+            skipped = G["game_environment"]({"SteamAppId": "99", "DD_LAUNCH_DIR": str(launch_dir)}, proton[2:], ["/tool/proton", "getcompatpath"])
+        self.assertEqual(defaulted["PULSE_LATENCY_MSEC"], "120")
+        self.assertEqual(defaulted["AUDIO_DIRECT_MS"], "120")
+        self.assertEqual(overridden["PULSE_LATENCY_MSEC"], "80")
+        self.assertNotIn("PULSE_LATENCY_MSEC", skipped)
+
     def pe(self, machine):
         image = bytearray(0x48)
         image[0:2] = b"MZ"
@@ -2037,6 +2222,21 @@ class GameEnvironmentTest(FexTestCase):
         _, log = self.start_proton(proton, env, config)
         self.assertIn("game settings were not applied", log)
         self.assertTrue(os.path.samefile(dll, builtin))
+
+    def test_the_registry_is_kept_and_comes_back(self):
+        proton, env, config, _, _ = self.x86_64_proton_and_prefix()
+        pfx = Path(env["STEAM_COMPAT_DATA_PATH"]) / "pfx"
+        good = b"WINE REGISTRY Version 2\n\n[Game]\n"
+        hives = [pfx / name for name in ("system.reg", "userdef.reg", "user.reg")]
+        for hive in hives:
+            hive.write_bytes(good)
+        self.start_proton(proton, env, config)
+        self.assertTrue((pfx / ".droiddeck-registry.zip").is_file())
+        for hive in hives:
+            hive.write_bytes(b"")
+        _, log = self.start_proton(proton, env, config)
+        self.assertIn("system.reg (last good copy)", log)
+        self.assertEqual([good] * 3, [hive.read_bytes() for hive in hives])
 
     def test_the_prefix_is_repaired_only_once_fex_is_ready(self):
         proton = self.write(self.tmp / "Proton x86-64/proton", "#!/usr/bin/python3\n", 0o755)
