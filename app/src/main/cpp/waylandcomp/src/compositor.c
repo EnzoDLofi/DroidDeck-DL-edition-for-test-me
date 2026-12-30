@@ -3252,7 +3252,7 @@ static struct surface *ahb_layer_only_candidate(int scene_w, int scene_h) {
     int w = 0, h = 0, reason = 0;
     if (wl_list_empty(&g_toplevels)) return NULL;
     s = wl_container_of(g_toplevels.prev, s, toplevel_link);
-    if (s->acquire_unwaited && !s->redraw_pending) { g_unwaited_omitted = s; return NULL; }
+    /* Direct AHB presentation forwards the producer acquire fence to SurfaceControl. */
     if (!s->dmabuf_buf) reason = 1;
     else if (s->dmabuf_buf->img) reason = 2;
     else if (!ahb_swapchain_has_ahb(s->dmabuf_buf)) reason = 3;
@@ -3927,7 +3927,7 @@ static void render_scene(int64_t scene_clock_ns) {
     if (rendered) {
         wl_list_for_each(s, &g_surfaces, link) {
             s->redraw_pending = 0;
-            if (s->drawn) s->acquire_display_geometry_valid = 0;
+            if (s->drawn && !s->acquire_unwaited) s->acquire_display_geometry_valid = 0;
         }
         int64_t t = presented_ns(t_scene);
         g_stat_frames++;
