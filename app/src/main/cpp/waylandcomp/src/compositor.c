@@ -1690,6 +1690,7 @@ static void surface_drop_idle(struct surface *s) {
 }
 
 static struct surface *g_zero_copy_shown, *g_unwaited, *g_unwaited_omitted;
+static int g_preserve_pending_layer;
 static int64_t g_unwaited_since_ns;
 #define UNWAITED_BUFFER_LIMIT_NS 100000000LL
 
@@ -3529,9 +3530,9 @@ static void stream_take(void) {
 static int render_without_layers(int w, int h, const struct vkp_draw *draws, int n,
                                  const struct vkp_hdr_frame *hf, int *how) {
     const int headset = vkp_quest_layer_presentation();
-    if (headset) sc_layer_hide();
+    if (headset && !g_preserve_pending_layer) sc_layer_hide();
     const int r = hf ? vkp_render_hdr(w, h, draws, n, hf, how) : vkp_render(w, h, draws, n);
-    if (r == 0 && !headset) sc_layer_hide();
+    if (r == 0 && !headset && !g_preserve_pending_layer) sc_layer_hide();
     return r;
 }
 
@@ -3738,6 +3739,9 @@ static void render_scene(int64_t scene_clock_ns) {
     } else {
         cursor_hdr_said = 0;
     }
+    g_preserve_pending_layer = g_zero_copy_shown && g_zero_copy_shown->acquire_unwaited &&
+        !g_zero_copy_shown->redraw_pending && g_zero_copy_shown->dmabuf_buf &&
+        ahb_swapchain_has_ahb(g_zero_copy_shown->dmabuf_buf) && ahb_only != g_zero_copy_shown;
     g_zero_copy_shown = NULL;
     if (hdr_route == 1 || hdr_route == 2) settle_unwaited();
     if (hdr_route == 1) {
@@ -3962,6 +3966,7 @@ static void render_scene(int64_t scene_clock_ns) {
     const int64_t scene_ns = now_ns() - t_scene;
     g_perf.scene_ns += scene_ns;
     if (scene_ns > g_perf.scene_max_ns) g_perf.scene_max_ns = scene_ns;
+    g_preserve_pending_layer = 0;
 }
 
 static int on_fallback_timer(void *data) {
