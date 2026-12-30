@@ -522,6 +522,8 @@ class CommitWaitsForClientWritesTest(unittest.TestCase):
         ahb_candidate = function(source, 'ahb_layer_only_candidate')
         self.assertNotIn('acquire_unwaited && !s->redraw_pending', ahb_candidate)
         self.assertIn('ahb_swapchain_present(ls->dmabuf_buf, ls, w, h, ld)', scene)
+        self.assertIn('ahb_only != g_zero_copy_shown', scene)
+        self.assertIn('!g_preserve_pending_layer', function(source, 'render_without_layers'))
         self.assertIn('Pending producer buffers are omitted by add_surface', scene)
         self.assertIn('fg_layer && li >= 0 && !fx_on && over == 0 &&', source)
         self.assertIn('feedback_bound_deferred(s);', commit)
