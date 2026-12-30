@@ -3716,16 +3716,19 @@ static void render_scene(int64_t scene_clock_ns) {
     struct surface *ahb_only = ahb_layer_only_candidate(w, h);
     struct surface *layer_only = ahb_only ? ahb_only : hdr_unimported_fullscreen(&dl, w, h);
     g_scene_layer_only = hdr_route == 3 || layer_only;
+    g_preserve_pending_layer = g_zero_copy_shown && g_zero_copy_shown->acquire_unwaited &&
+        !g_zero_copy_shown->redraw_pending && g_zero_copy_shown->dmabuf_buf &&
+        ahb_swapchain_has_ahb(g_zero_copy_shown->dmabuf_buf) && ahb_only != g_zero_copy_shown;
     const int bfi = g_bfi_running && !g_scene_layer_only;
     /* The compositor pass BFI needs is route 2; a fullscreen HDR scene on route 0 would lose its HDR there too. */
     if (bfi && (hdr_route == 1 || (hdr_route == 0 && hs.n_hdr > 0))) hdr_route = 2;
-    const int cursor_on = hdr_route == 3 || layer_only ? 0 : add_cursor(&dl, w);
+    const int cursor_on = hdr_route == 3 || layer_only || g_preserve_pending_layer ? 0 : add_cursor(&dl, w);
     static int cursor_layer_said;
-    if (layer_only && atomic_load(&g_cursor_composite) && !cursor_layer_said) {
+    if ((layer_only || g_preserve_pending_layer) && atomic_load(&g_cursor_composite) && !cursor_layer_said) {
         cursor_layer_said = 1;
         droiddeck_log("cursor", "the pointer stays out of the picture: the game's frames cannot be imported, "
                       "so the game is shown on its own display layer");
-    } else if (!layer_only) {
+    } else if (!layer_only && !g_preserve_pending_layer) {
         cursor_layer_said = 0;
     }
     static int cursor_hdr_said;
@@ -3739,9 +3742,6 @@ static void render_scene(int64_t scene_clock_ns) {
     } else {
         cursor_hdr_said = 0;
     }
-    g_preserve_pending_layer = g_zero_copy_shown && g_zero_copy_shown->acquire_unwaited &&
-        !g_zero_copy_shown->redraw_pending && g_zero_copy_shown->dmabuf_buf &&
-        ahb_swapchain_has_ahb(g_zero_copy_shown->dmabuf_buf) && ahb_only != g_zero_copy_shown;
     g_zero_copy_shown = NULL;
     if (hdr_route == 1 || hdr_route == 2) settle_unwaited();
     if (hdr_route == 1) {
