@@ -466,6 +466,12 @@ class CommitWaitsForClientWritesTest(unittest.TestCase):
                                r'^static int64_t g_unwaited_since_ns;$',
                                r'^#define UNWAITED_BUFFER_LIMIT_NS .*$', r'^static struct wl_event_source \\*g_fallback_timer;$')) + '\n' + '\n'.join(
             function(source, name) for name in
+            ('note_damage', 'sub_pos_update_free', 'sub_pos_updates_clear', 'sub_pos_take', 'sub_pos_merge',
+             'sub_pos_apply', 'constraint_update_free', 'constraints_state_take', 'constraints_state_discard',
+             'constraints_state_merge', 'constraints_state_apply', 'on_state_buffer_destroyed', 'surface_state_take',
+             'state_unfinished_fd', 'surface_state_discard', 'surface_state_merge', 'surface_wait_stop', 'surface_wait_end',
+             'on_commit_ready', 'on_commit_wait_limit', 'surface_wait_start', 'surface_commit', 'surface_unwatch_acquire',
+             'surface_acquire_ready', 'on_unwaited_ready', 'surface_watch_acquire', 'on_acquire_retry', 'surface_track_acquire', 'settle_unwaited'))
         probe = (HARNESS
                  .replace('SUB_POS_STRUCT', block(source, 'struct sub_pos_update {'))
                  .replace('STATE_STRUCT', block(source, 'struct surface_state {'))
