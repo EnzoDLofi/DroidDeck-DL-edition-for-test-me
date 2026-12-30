@@ -79,6 +79,14 @@ X86 = {3: "i386", 62: "x86_64"}
 ARM = {40: "arm", 183: "arm64"}
 SCAN_DEPTH = 4
 SCAN_LIMIT = 4000
+DATA_SUFFIXES = frozenset((
+    "3ds acf ani asi asset assets avi bank bat bik blend bmp bnk bsp bundle cache cfg chroma com conf css csv "
+    "cur dat db dds dll dmx dsp ekv exe fbx fev fgd flac flt fnt frag fsb fx gif glsl gma h hlsl htm html icns "
+    "ico inf info ini jar jpeg jpg js json ktx lang lng log lst lua m4a manifest map mat mdb md mdl mesh mid mod "
+    "mov mp3 mp4 msi mtl nav nut obj ogg ogv opus otf pak pcf pck pdb pdf phy plist png psd pyc py raw res "
+    "resource ress rtf sav shader snd srt strings swf tga tif tiff tmx toml ttc ttf txt ui unity3d usm vbf vcs "
+    "vdf vert vfont vmf vmt vpk vtf vtx vvd wad wav webm webp wem wma wmv xml xnb xsb xwb yaml yml zip"
+).split())
 MODES = ("auto", "on", "off")
 STEAM_VERBS = ("run", "waitforexitandrun")
 ESCAPE = re.compile(rb"\\([0-7]{3})")
@@ -640,11 +648,13 @@ def prepare(app=SNIPER_APPID):
         return fex
 
 
-def elf_arch(path):
+def elf_arch(path, unread=None):
     try:
         with open(path, "rb") as f:
             head = f.read(20)
-    except OSError:
+    except OSError as error:
+        if unread is not None and not (isinstance(error, FileNotFoundError) and os.path.islink(path)):
+            unread.append(path)
         return None
     if len(head) < 20 or head[:4] != b"\x7fELF":
         return None
@@ -652,31 +662,45 @@ def elf_arch(path):
     return X86.get(machine) or ARM.get(machine) or "other"
 
 
-def scan(folder):
-    counts = {"x86": 0, "arm": 0}
+def scan_files(folder, unread=None):
     seen = 0
     base = folder.rstrip("/").count("/")
-    for directory, dirs, files in os.walk(folder):
+    for directory, dirs, files in os.walk(folder, onerror=None if unread is None else unread.append):
         if directory.count("/") - base >= SCAN_DEPTH:
             dirs[:] = []
         for name in files:
             seen += 1
             if seen > SCAN_LIMIT:
-                return counts
-            arch = elf_arch(os.path.join(directory, name))
+                return
+            yield directory, name
+
+
+def scan(folder, unread=None):
+    """How many x86 and ARM programs a folder holds. Opening a file on a memory card takes milliseconds, so
+    files whose names say they are game data are only opened when nothing else is a program."""
+    counts = {"x86": 0, "arm": 0}
+    likely, data = [], []
+    for directory, name in scan_files(folder, unread):
+        suffix = os.path.splitext(name)[1][1:].lower()
+        (data if suffix in DATA_SUFFIXES else likely).append(os.path.join(directory, name))
+    for paths in (likely, data):
+        for path in paths:
+            arch = elf_arch(path, unread)
             if arch in X86.values():
                 counts["x86"] += 1
             elif arch in ARM.values():
                 counts["arm"] += 1
+        if any(counts.values()):
+            break
     return counts
 
 
-def needs_fex(path):
-    arch = elf_arch(path)
+def needs_fex(path, unread=None):
+    arch = elf_arch(path, unread)
     if arch is not None:
         return arch in X86.values()
     folder = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
-    counts = scan(folder)
+    counts = scan(folder, unread)
     return counts["x86"] > 0 and counts["arm"] == 0
 
 
@@ -697,6 +721,12 @@ def data_dir(env):
 
 def guest_environment(fex, env, keep_compat=False):
     result = dict(env)
+    # FEX's offline code-cache generation is WIP; opt in per game through DD_FEX_AOT.
+    aot_setting = result.pop("DD_FEX_AOT", None)
+    if aot_setting is not None:
+        result["FEX_ENABLECODECACHINGWIP"] = "1" if aot_setting.strip().lower() in {
+            "1", "true", "yes", "on"
+        } else "0"
     data = data_dir(env)
     for directory in (CONFIG_DIR, data, CACHE_DIR):
         os.makedirs(directory, exist_ok=True)
@@ -821,6 +851,8 @@ def game_environment(env, command, proton=None):
     try:
         game_env = runpy.run_path(os.path.join(BIN_DIR, "droiddeck-game-env"))
         env = game_env["game_gpu"](env)
+        if proton is None or (len(proton) > 1 and proton[1] in ("waitforexitandrun", "run", "runinprefix")):
+            env = game_env["apply_audio_timing"](env)
         app = game_env["game_id"](env) or env.get("SteamAppId") or env.get("SteamGameId")
         if not app:
             return env
@@ -854,13 +886,45 @@ def game_environment(env, command, proton=None):
         return env
 
 
+def xbox_launch(proton, env, ready):
+    try:
+        xbox = runpy.run_path(os.path.join(BIN_DIR, "droiddeck-xbox"))
+    except FileNotFoundError:
+        return None
+    except Exception as error:
+        say("Xbox support unavailable (%s); stock launch" % error)
+        return None
+    if xbox["launch"].__code__.co_argcount < 4:
+        say("Xbox support is older than this launcher; stock launch")
+        return None
+    unready = []
+
+    def prepared():
+        if prepare(required_runtime(resolve(proton[0], env))) is None:
+            unready.append(126)
+            raise RuntimeError("the x86 runtime is not ready")
+        if ready:
+            ready()
+
+    try:
+        return xbox["launch"](proton, env, (os.path.join(BIN_DIR, "droiddeck-fex"), "proton"), prepared)
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        say("Xbox launch could not start (%s)" % error)
+        return unready[0] if unready else 1
+
+
 def heal_launch_prefix(env, proton):
     prefix = env.get("STEAM_COMPAT_DATA_PATH", "").rstrip("/")
     if not prefix:
         return
     try:
         game_env = runpy.run_path(os.path.join(BIN_DIR, "droiddeck-game-env"))
-        game_env["heal_prefix"](prefix, resolve(proton[0], env), env)
+        program = resolve(proton[0], env)
+        settled = game_env["guard_registry"](prefix, program, env)
+        launched = proton[2] if len(proton) > 2 else None
+        game_env["heal_prefix"](prefix, program, env, game_env["store_game_exe"](launched) if launched else None)
+        if settled:
+            game_env["guard_registry"](prefix, program, env, keep=True)
     except FileNotFoundError:
         pass
     except Exception as error:
@@ -1037,8 +1101,13 @@ def main(argv):
     if action == "proton":
         if len(args) < 2:
             return 2
+        if os.environ.get("DROIDDECK_XBOX_ACTIVE") == "1":
+            return launch(args, dict(os.environ), "on", keep_compat=True)
         env = game_environment(dict(os.environ), args[2:] or args, args)
         heal = (lambda: heal_launch_prefix(env, args)) if args[1] in STEAM_VERBS else None
+        code = xbox_launch(args, env, heal)
+        if code is not None:
+            return code
         return launch(args, env, "on", keep_compat=True, ready=heal)
     if action == "run":
         try:
