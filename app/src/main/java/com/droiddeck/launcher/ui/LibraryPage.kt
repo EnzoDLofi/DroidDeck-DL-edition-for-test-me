@@ -386,12 +386,13 @@ internal fun LibraryPage(
     val androidRemoved = HomeLibrary.removed
     val androidApps = if (s.shortcutPicker) emptyList() else s.androidApps
     var appMenu by remember { mutableStateOf<LibraryEntry?>(null) }
-    val all = remember(soundMode, s.steamGames, s.soundtracks, s.soundtracksEnabled, cloudRows, owned, installedStore, savedSnapshot, favoritesLabel, preview, androidApps, androidAdded, androidRemoved) {
+    var showAndroidGames by remember { mutableStateOf(SessionPrefs.libraryShowAndroidGames(ctx)) }
+    val all = remember(soundMode, s.steamGames, s.soundtracks, s.soundtracksEnabled, cloudRows, owned, installedStore, savedSnapshot, favoritesLabel, preview, androidApps, androidAdded, androidRemoved, showAndroidGames) {
         if (soundMode) s.soundtracks.map { LibraryEntry("sound:${it.appId}", it.source, it.name, it, null, true) } +
             (if (s.soundtracks.isEmpty() && savedSnapshot.favorites.isEmpty() && savedSnapshot.collections.isEmpty()) emptyList() else SoundtrackCollections.games(ctx, favoritesLabel, skipEmptyFavorites = true))
                 .map { LibraryEntry("sound:${it.appId}", it.source, it.name, it, null, true) }
         else (libraryEntries(s.steamGames + cloudRows + if (s.soundtracksEnabled) emptyList() else s.soundtracks.filter { it.library != Library.ADDED }, owned, installedStore) +
-            androidEntries(androidApps, androidAdded, androidRemoved))
+            (if (showAndroidGames) androidEntries(androidApps, androidAdded, androidRemoved) else emptyList()))
             .let { rows -> if (preview == LibraryPreview.NOTHING_INSTALLED) rows.map { LibraryEntry(it.key, it.source, it.title, it.game, it.item, false, it.app) } else rows }
     }
     var addingSoundtrack by remember { mutableStateOf(false) }
@@ -999,6 +1000,14 @@ private fun LibraryHeader(
             stringResource(R.string.library_random), Icons.Filled.Shuffle, "library-random", enabled = canRandom, onClick = onRandom,
         )
         DisplayButton(ratings = !soundMode)
+        if (!soundMode && !s.shortcutPicker && (source == LIBRARY_ALL || source == Library.SOURCE_ANDROID)) HeaderIconButton(
+            stringResource(if (showAndroidGames) R.string.library_hide_android_games else R.string.library_show_android_games),
+            Icons.Filled.Visibility, "library-android-games",
+        ) {
+            showAndroidGames = !showAndroidGames
+            SessionPrefs.setLibraryShowAndroidGames(ctx, showAndroidGames)
+            if (!showAndroidGames && source == Library.SOURCE_ANDROID) LibraryView.source = LIBRARY_ALL
+        }
         if (!soundMode && xbox) LibraryFilterButton(null, onShowUninstalled, xbox)
         if (collections != null) CollectionsButton(collections)
         SortButton(s, a, ratings = !soundMode)
