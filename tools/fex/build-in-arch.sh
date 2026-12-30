@@ -56,6 +56,12 @@ cmake -S fex-src -B fex-build -G Ninja \
   ${FEX_EXTRA_CXXFLAGS:+-DCMAKE_CXX_FLAGS="$FEX_EXTRA_CXXFLAGS"}
 ninja -C fex-build
 DESTDIR="$WORK/out" ninja -C fex-build install
+for required in FEX FEXServer FEXOfflineCompiler; do
+  if [ ! -x "out/usr/local/bin/$required" ]; then
+    echo "required FEX executable missing after install: $required" >&2
+    exit 1
+  fi
+done
 mkdir -p out/usr/local/share/fex-emu
 for p in tools/fex/patches/*.patch; do
   p=$(basename "$p" .patch)
