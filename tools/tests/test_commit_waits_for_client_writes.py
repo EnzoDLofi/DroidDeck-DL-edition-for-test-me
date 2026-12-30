@@ -335,7 +335,7 @@ int main(void) {
     dispatch(0);
     CHECK(applies == 4 && applied_buffer == &b2 && applied_opaque == 640 && applied_frames == 1, "buffer kept, opaque applied");
 
-    g_zero_copy_shown = &surf;
+                              (r'^#define COMMIT_WAIT_LIMIT_MS .*$', r'^static struct surface \*g_zero_copy_shown, \*g_unwaited, \*g_unwaited_omitted;$',
     attach(&bz); commit();
     CHECK(applies == 5 && applied_buffer == &bz && !surf.waiting && g_unwaited == &surf, "zero-copy buffer");
     g_zero_copy_shown = NULL;
